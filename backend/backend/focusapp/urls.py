@@ -2,6 +2,7 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
+    #Authentication
     path('csrf/', views.csrf_cookie),
     path('signup/', views.signup),
     path('login/', views.login_user),
@@ -9,20 +10,24 @@ urlpatterns = [
     path('token/refresh/', views.custom_token_refresh),
     path('forgot-password/', views.forgot_password),
     path('reset-password/', views.reset_password),
+    # Timers
     path('start-session/', views.start_session),
     path('pause-session/', views.pause_session),
     path('resume-session/', views.resume_session),
     path('end-session/', views.end_session),
+    # Scores
     path('sessions/active/', views.get_active_session),
     path('sessions/', views.get_sessions),
     path('stats/', views.get_stats),
     path('insights/', views.get_insights),
     path('productivity-score/', views.get_productivity_score),
     path('heatmap/', views.get_heatmap),
+    # Presets
     path('save-preset/', views.save_preset),
     path('presets/', views.presets_collection),
     path('presets/<int:id>/', views.delete_preset_by_id),
     path('delete-preset/<int:id>/', views.delete_preset),
+    # Music-Player
     path('music/upload/', views.upload_music),
     path('music/tracks/', views.list_music_tracks),
     path('music/playlists/', views.playlists_collection),
