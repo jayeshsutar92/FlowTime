@@ -23,15 +23,16 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 COPY . /app
 
-RUN addgroup --system appgroup && \
-    adduser --system --ingroup appgroup --home /home/appuser appuser && \
+RUN addgroup --system appuser && \
+    adduser --system --ingroup appuser --home /home/appuser appuser && \
     mkdir -p /app/media /app/staticfiles /home/appuser/.gunicorn && \
+    sed -i 's/\r$//' /app/docker-entrypoint.sh && \
     chmod +x /app/docker-entrypoint.sh && \
-    chown -R appuser:appgroup /app /home/appuser
+    chown -R appuser:appuser /app /home/appuser
 
 USER appuser
 
 EXPOSE 8000
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
-CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000"]
+CMD ["sh", "-c", "gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8000}"]
