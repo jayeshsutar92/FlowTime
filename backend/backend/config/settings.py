@@ -12,21 +12,33 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 from pathlib import Path
 import dj_database_url, os
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+load_dotenv()
+
+
+def env_list(name, default=None):
+    value = os.getenv(name)
+    if not value:
+        return default or []
+    return [item.strip().rstrip("/") for item in value.split(",") if item.strip()]
 
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-i&$deza(4u9obj+g$f-g^$_jb!v72f++uelmp0l3u+g_%ybqee'
+SECRET_KEY = os.getenv("SECRET_KEY", "")
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.getenv("DEBUG", "False").strip().lower() in ("1", "true", "yes", "on")
 
-ALLOWED_HOSTS = ["*"]
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
+    if host.strip()
+]
 
 
 # Application definition
@@ -90,15 +102,6 @@ DATABASES = {
         'PORT': '5432',
     }
 }'''
-
-load_dotenv()
-
-
-def env_list(name, default=None):
-    value = os.getenv(name)
-    if not value:
-        return default or []
-    return [item.strip().rstrip("/") for item in value.split(",") if item.strip()]
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 DATABASES = {
@@ -171,6 +174,18 @@ IS_PRODUCTION = (
     or os.getenv("DJANGO_ENV") == "production"
     or not DEBUG
 )
+
+if IS_PRODUCTION:
+    if DEBUG:
+        raise ImproperlyConfigured("DEBUG must be False when IS_PRODUCTION is active.")
+    if (
+        not SECRET_KEY
+        or len(SECRET_KEY) < 50
+        or SECRET_KEY.startswith("django-insecure-")
+    ):
+        raise ImproperlyConfigured(
+            "SECRET_KEY must be a non-default secret of at least 50 characters in production."
+        )
 
 if IS_PRODUCTION:
     CSRF_COOKIE_SAMESITE = "None"
