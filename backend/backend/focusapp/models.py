@@ -105,6 +105,7 @@ class OTPVerification(models.Model):
     code = models.CharField(max_length=255)
     expires_at = models.DateTimeField()
     is_used = models.BooleanField(default=False)
+    attempt_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

@@ -219,7 +219,12 @@ class PresetSerializer(serializers.ModelSerializer):
 
 
 class PresetCreateSerializer(serializers.Serializer):
-    name = serializers.CharField(required=True, allow_blank=False, trim_whitespace=True)
+    name = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=100,
+    )
     work_duration = serializers.IntegerField(min_value=1)
     break_duration = serializers.IntegerField(min_value=1)
     long_break_duration = serializers.IntegerField(
@@ -232,6 +237,73 @@ class PresetCreateSerializer(serializers.Serializer):
         required=False,
         allow_null=True,
     )
+
+
+class AnalyticsQuerySerializer(serializers.Serializer):
+    days = serializers.IntegerField(required=False, min_value=1, max_value=3650)
+    tz_offset = serializers.IntegerField(required=False, default=0, min_value=-840, max_value=840)
+
+
+class ContributionHeatmapQuerySerializer(serializers.Serializer):
+    days = serializers.IntegerField(required=False, default=30, min_value=1, max_value=3650)
+
+
+class MonthlyContributionQuerySerializer(serializers.Serializer):
+    year = serializers.IntegerField(required=False, min_value=1970, max_value=2100)
+    month = serializers.IntegerField(required=False, min_value=1, max_value=12)
+
+
+class PlaylistWriteSerializer(serializers.Serializer):
+    name = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=255,
+    )
+    track_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        default=list,
+        max_length=500,
+    )
+
+    def validate_track_ids(self, value):
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError("Duplicate track IDs are not allowed.")
+        return value
+
+
+class FavoriteTrackActionSerializer(serializers.Serializer):
+    track_id = serializers.IntegerField(required=True, min_value=1)
+
+
+class QueueAddSerializer(serializers.Serializer):
+    track_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    playlist_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+
+    def validate(self, attrs):
+        if not attrs.get("track_id") and not attrs.get("playlist_id"):
+            raise serializers.ValidationError("Either track_id or playlist_id is required.")
+        return attrs
+
+
+class QueueRemoveSerializer(serializers.Serializer):
+    position = serializers.IntegerField(required=True, min_value=0)
+
+
+class QueueReorderSerializer(serializers.Serializer):
+    old_position = serializers.IntegerField(required=True, min_value=0)
+    new_position = serializers.IntegerField(required=True, min_value=0)
+
+
+class RepeatModeSerializer(serializers.Serializer):
+    mode = serializers.ChoiceField(choices=["off", "track", "queue"], required=True)
+
+
+class PlaybackStateUpdateSerializer(serializers.Serializer):
+    is_playing = serializers.BooleanField(required=False)
+    progress_seconds = serializers.IntegerField(required=False, min_value=0)
+    current_index = serializers.IntegerField(required=False, min_value=0)
 
 
 

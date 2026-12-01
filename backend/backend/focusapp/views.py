@@ -15,19 +15,30 @@ from django.utils import timezone
 from django.middleware.csrf import get_token
 from django.views.decorators.csrf import ensure_csrf_cookie
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from django.core.cache import cache
 from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
-from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.throttling import SimpleRateThrottle
 
 from .models import MusicTrack, OTPVerification, Preset, Session, Playlist, PlaylistTrack, FavoriteTrack, DailyContribution
 from .serializers import (
     AdminUserSerializer,
+    AnalyticsQuerySerializer,
+    ContributionHeatmapQuerySerializer,
+    FavoriteTrackActionSerializer,
     ForgotPasswordSerializer,
     LoginSerializer,
+    MonthlyContributionQuerySerializer,
+    PlaybackStateUpdateSerializer,
+    PlaylistWriteSerializer,
     PresetCreateSerializer,
+    QueueAddSerializer,
+    QueueRemoveSerializer,
+    QueueReorderSerializer,
+    RepeatModeSerializer,
     ResetPasswordSerializer,
     SessionSerializer,
     SessionTransitionSerializer,
@@ -49,6 +60,7 @@ User = get_user_model()
 
 @ensure_csrf_cookie
 @api_view(["GET"])
+@permission_classes([AllowAny])
 def csrf_cookie(request):
     token = get_token(request)
     response = success_response("CSRF cookie set", {"csrfToken": token})
@@ -93,8 +105,8 @@ def parse_days_filter(days_value):
     except (TypeError, ValueError):
         return "The 'days' query parameter must be a positive integer."
 
-    if days <= 0:
-        return "The 'days' query parameter must be a positive integer."
+    if days <= 0 or days > 3650:
+        return "The 'days' query parameter must be between 1 and 3650."
 
     return days
 
@@ -116,34 +128,32 @@ def invalidate_user_stats_cache(user):
         logger.warning("Failed to invalidate cache for user %s: %s", user.id, e)
 
 
-from rest_framework.throttling import SimpleRateThrottle
+class _BaseUserOrIpThrottle(SimpleRateThrottle):
+    def get_cache_key(self, request, view):
+        if request.user and request.user.is_authenticated:
+            ident = request.user.pk
+        else:
+            ident = self.get_ident(request)
+        return self.cache_format % {
+            'scope': self.scope,
+            'ident': ident
+        }
 
-class LoginRateThrottle(SimpleRateThrottle):
+
+class LoginRateThrottle(_BaseUserOrIpThrottle):
     scope = 'login'
 
-    def get_cache_key(self, request, view):
-        if request.user and request.user.is_authenticated:
-            ident = request.user.pk
-        else:
-            ident = self.get_ident(request)
-        return self.cache_format % {
-            'scope': self.scope,
-            'ident': ident
-        }
 
-
-class OtpRateThrottle(SimpleRateThrottle):
+class OtpRateThrottle(_BaseUserOrIpThrottle):
     scope = 'otp'
 
-    def get_cache_key(self, request, view):
-        if request.user and request.user.is_authenticated:
-            ident = request.user.pk
-        else:
-            ident = self.get_ident(request)
-        return self.cache_format % {
-            'scope': self.scope,
-            'ident': ident
-        }
+
+class SignupRateThrottle(_BaseUserOrIpThrottle):
+    scope = 'signup'
+
+
+class TokenRefreshRateThrottle(_BaseUserOrIpThrottle):
+    scope = 'token_refresh'
 
 
 def get_recent_completion_rate(user, limit=10):
@@ -401,7 +411,29 @@ def create_reset_otp(user):
     return otp
 
 
+MAX_OTP_ATTEMPTS = 5
+
+
+def verify_and_consume_otp(otp_record, otp):
+    """Verify OTP against a single-use, time-bound record with attempt lockout."""
+    if otp_record is None or otp_record.is_used or otp_record.expires_at <= timezone.now():
+        return False
+
+    if not check_password(otp, otp_record.code):
+        otp_record.attempt_count += 1
+        if otp_record.attempt_count >= MAX_OTP_ATTEMPTS:
+            otp_record.is_used = True
+        otp_record.save(update_fields=["attempt_count", "is_used"])
+        return False
+
+    otp_record.is_used = True
+    otp_record.save(update_fields=["is_used"])
+    return True
+
+
 @api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([SignupRateThrottle])
 def signup(request):
     serializer = SignupSerializer(data=request.data)
     if not serializer.is_valid():
@@ -420,6 +452,7 @@ def signup(request):
 
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 @throttle_classes([LoginRateThrottle])
 def login_user(request):
     serializer = LoginSerializer(data=request.data)
@@ -445,12 +478,8 @@ def login_user(request):
             user=user,
             is_used=False,
         ).first()
-        if otp_record is None or otp_record.expires_at <= timezone.now():
+        if not verify_and_consume_otp(otp_record, otp):
             return Response({"error": "Invalid credentials."}, status=status.HTTP_400_BAD_REQUEST)
-        if not check_password(otp, otp_record.code):
-            return Response({"error": "Invalid credentials."}, status=status.HTTP_400_BAD_REQUEST)
-        otp_record.is_used = True
-        otp_record.save(update_fields=["is_used"])
 
     refresh = RefreshToken.for_user(user)
     access_token = str(refresh.access_token)
@@ -474,25 +503,34 @@ def logout_user(request):
         if not refresh_token:
             return Response({"error": "Refresh token required."}, status=status.HTTP_400_BAD_REQUEST)
         token = RefreshToken(refresh_token)
+        token_user_id = token.payload.get("user_id")
+        if token_user_id is None or int(token_user_id) != request.user.id:
+            return Response(
+                {"error": "Token does not belong to the authenticated user."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         token.blacklist()
         return success_response("Logout successful")
-    except Exception as e:
+    except Exception:
         return Response({"error": "Invalid token or logout failed."}, status=status.HTTP_400_BAD_REQUEST)
 
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([TokenRefreshRateThrottle])
 def custom_token_refresh(request):
     from rest_framework_simplejwt.serializers import TokenRefreshSerializer
     serializer = TokenRefreshSerializer(data=request.data)
     try:
         serializer.is_valid(raise_exception=True)
         return success_response("Token refreshed", serializer.validated_data)
-    except Exception as e:
+    except Exception:
         return Response({"error": "Invalid refresh token."}, status=status.HTTP_401_UNAUTHORIZED)
 
 
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 @throttle_classes([OtpRateThrottle])
 def forgot_password(request):
     serializer = ForgotPasswordSerializer(data=request.data)
@@ -516,6 +554,7 @@ def forgot_password(request):
 
 
 @api_view(["POST"])
+@permission_classes([AllowAny])
 @throttle_classes([OtpRateThrottle])
 def reset_password(request):
     serializer = ResetPasswordSerializer(data=request.data)
@@ -542,13 +581,7 @@ def reset_password(request):
         purpose=OTPVerification.PURPOSE_RESET,
         is_used=False,
     ).first()
-    if otp_record is None or otp_record.expires_at <= timezone.now():
-        return auth_error_response(
-            "Invalid or expired OTP",
-            None,
-            status.HTTP_400_BAD_REQUEST,
-        )
-    if not check_password(otp, otp_record.code):
+    if not verify_and_consume_otp(otp_record, otp):
         return auth_error_response(
             "Invalid or expired OTP",
             None,
@@ -557,8 +590,8 @@ def reset_password(request):
 
     user.set_password(new_password)
     user.save(update_fields=["password"])
-    otp_record.is_used = True
-    otp_record.save(update_fields=["is_used"])
+    for outstanding_token in OutstandingToken.objects.filter(user=user):
+        BlacklistedToken.objects.get_or_create(token=outstanding_token)
 
     return success_response("Password reset successful", None)
 
@@ -628,11 +661,16 @@ def get_productivity_score(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def get_heatmap(request):
-    days = parse_days_filter(request.query_params.get("days"))
-    if isinstance(days, str):
-        return error_response(days, status.HTTP_400_BAD_REQUEST)
+    query_serializer = AnalyticsQuerySerializer(data=request.query_params)
+    if not query_serializer.is_valid():
+        return error_response(
+            "Invalid query parameters.",
+            status.HTTP_400_BAD_REQUEST,
+            query_serializer.errors,
+        )
 
-    tz_offset_min = int(request.query_params.get("tz_offset", 0))
+    days = query_serializer.validated_data.get("days")
+    tz_offset_min = query_serializer.validated_data.get("tz_offset", 0)
 
     version = get_user_cache_version(request.user)
     if version is not None:
@@ -694,11 +732,16 @@ def get_heatmap(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def get_insights(request):
-    days = parse_days_filter(request.query_params.get("days"))
-    if isinstance(days, str):
-        return error_response(days, status.HTTP_400_BAD_REQUEST)
+    query_serializer = AnalyticsQuerySerializer(data=request.query_params)
+    if not query_serializer.is_valid():
+        return error_response(
+            "Invalid query parameters.",
+            status.HTTP_400_BAD_REQUEST,
+            query_serializer.errors,
+        )
 
-    tz_offset_min = int(request.query_params.get("tz_offset", 0))
+    days = query_serializer.validated_data.get("days")
+    tz_offset_min = query_serializer.validated_data.get("tz_offset", 0)
 
     version = get_user_cache_version(request.user)
     if version is not None:
@@ -722,8 +765,6 @@ def get_insights(request):
     total_sessions = all_attempted.count()
     completed_count = completed_sessions.count()
     completion_rate = completed_count / total_sessions if total_sessions else 0
-
-    tz_offset_min = int(request.query_params.get("tz_offset", 0))
 
     # Timezone-aware best focus time calculation
     completed_list = list(completed_sessions.values_list("created_at", flat=True))
@@ -1223,6 +1264,10 @@ def get_music_track(track_id, user):
         return None
 
 
+MAX_MUSIC_QUEUE_LENGTH = 500
+MUSIC_CACHE_TTL_SECONDS = 86400
+
+
 def get_user_queue_from_cache(user_id):
     key = f"music:queue:{user_id}"
     queue = cache.get(key)
@@ -1233,7 +1278,7 @@ def get_user_queue_from_cache(user_id):
 
 def set_user_queue_in_cache(user_id, queue):
     key = f"music:queue:{user_id}"
-    cache.set(key, queue, timeout=None)
+    cache.set(key, queue[:MAX_MUSIC_QUEUE_LENGTH], timeout=MUSIC_CACHE_TTL_SECONDS)
 
 
 def get_user_playback_state_from_cache(user_id):
@@ -1253,7 +1298,7 @@ def get_user_playback_state_from_cache(user_id):
 
 def set_user_playback_state_in_cache(user_id, state):
     key = f"music:state:{user_id}"
-    cache.set(key, state, timeout=None)
+    cache.set(key, state, timeout=MUSIC_CACHE_TTL_SECONDS)
 
 
 def resolve_current_track_id(user_id):
@@ -1361,11 +1406,12 @@ def upload_music(request):
 
     created_tracks = []
     for f in uploaded_files:
-        name = os.path.splitext(f.name)[0]
+        safe_filename = os.path.basename(f.name)
+        name = os.path.splitext(safe_filename)[0][:255] or "track"
         track = MusicTrack.objects.create(
             user=request.user,
             name=name,
-            file_path=f.name,
+            file_path=safe_filename[:500],
             audio_file=f,
             duration=duration or 0,
         )
@@ -1395,21 +1441,26 @@ def playlists_collection(request):
         serializer = PlaylistSerializer(playlists, many=True, context={"request": request})
         return success_response("Playlists fetched", serializer.data)
 
-    name = request.data.get("name")
-    if not name:
-        return simple_error_response("Name is required.")
+    write_serializer = PlaylistWriteSerializer(data=request.data)
+    if not write_serializer.is_valid():
+        return simple_error_response(
+            "Invalid playlist payload.",
+            write_serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    name = write_serializer.validated_data["name"]
+    track_ids = write_serializer.validated_data.get("track_ids", [])
 
     try:
         playlist = Playlist.objects.create(user=request.user, name=name)
     except IntegrityError:
         return simple_error_response("Playlist with this name already exists.")
 
-    track_ids = request.data.get("track_ids", [])
-    if isinstance(track_ids, list):
-        for idx, track_id in enumerate(track_ids):
-            track = get_music_track(track_id, request.user)
-            if track:
-                PlaylistTrack.objects.create(playlist=playlist, track=track, position=idx)
+    for idx, track_id in enumerate(track_ids):
+        track = get_music_track(track_id, request.user)
+        if track:
+            PlaylistTrack.objects.create(playlist=playlist, track=track, position=idx)
 
     serializer = PlaylistSerializer(playlist, context={"request": request})
     return success_response("Playlist created", serializer.data, status_code=status.HTTP_201_CREATED)
@@ -1428,16 +1479,24 @@ def playlist_detail(request, id):
         return success_response("Playlist fetched", serializer.data)
 
     elif request.method == "PUT":
-        name = request.data.get("name")
-        if name:
+        write_serializer = PlaylistWriteSerializer(data=request.data, partial=True)
+        if not write_serializer.is_valid():
+            return simple_error_response(
+                "Invalid playlist payload.",
+                write_serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        name = write_serializer.validated_data.get("name")
+        if name is not None:
             playlist.name = name
             try:
                 playlist.save()
             except IntegrityError:
                 return simple_error_response("Playlist name already exists.")
 
-        track_ids = request.data.get("track_ids")
-        if track_ids is not None and isinstance(track_ids, list):
+        if "track_ids" in write_serializer.validated_data:
+            track_ids = write_serializer.validated_data["track_ids"]
             PlaylistTrack.objects.filter(playlist=playlist).delete()
             for idx, track_id in enumerate(track_ids):
                 track = get_music_track(track_id, request.user)
@@ -1463,7 +1522,15 @@ def favorites_collection(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def add_favorite(request):
-    track_id = request.data.get("track_id")
+    serializer = FavoriteTrackActionSerializer(data=request.data)
+    if not serializer.is_valid():
+        return simple_error_response(
+            "Invalid favorite payload.",
+            serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    track_id = serializer.validated_data["track_id"]
     track = get_music_track(track_id, request.user)
     if not track:
         return error_response("Track not found", status.HTTP_404_NOT_FOUND)
@@ -1475,7 +1542,15 @@ def add_favorite(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def remove_favorite(request):
-    track_id = request.data.get("track_id")
+    serializer = FavoriteTrackActionSerializer(data=request.data)
+    if not serializer.is_valid():
+        return simple_error_response(
+            "Invalid favorite payload.",
+            serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    track_id = serializer.validated_data["track_id"]
     FavoriteTrack.objects.filter(user=request.user, track_id=track_id).delete()
     return success_response("Removed from favorites", {"track_id": track_id})
 
@@ -1484,7 +1559,7 @@ def remove_favorite(request):
 @permission_classes([IsAuthenticated])
 def get_queue(request):
     queue = get_user_queue_from_cache(request.user.id)
-    tracks = MusicTrack.objects.filter(id__in=queue)
+    tracks = MusicTrack.objects.filter(id__in=queue, user=request.user)
     track_map = {t.id: t for t in tracks}
     ordered_tracks = [track_map[tid] for tid in queue if tid in track_map]
     serializer = MusicTrackSerializer(ordered_tracks, many=True, context={"request": request})
@@ -1494,27 +1569,41 @@ def get_queue(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def add_to_queue(request):
-    track_id = request.data.get("track_id")
-    playlist_id = request.data.get("playlist_id")
+    serializer = QueueAddSerializer(data=request.data)
+    if not serializer.is_valid():
+        return simple_error_response(
+            "Invalid queue payload.",
+            serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    track_id = serializer.validated_data.get("track_id")
+    playlist_id = serializer.validated_data.get("playlist_id")
 
     queue = get_user_queue_from_cache(request.user.id)
     added_ids = []
 
     if track_id:
         track = get_music_track(track_id, request.user)
-        if track:
-            queue.append(track.id)
-            added_ids.append(track.id)
+        if not track:
+            return error_response("Track not found", status.HTTP_404_NOT_FOUND)
+        added_ids.append(track.id)
     elif playlist_id:
         try:
             playlist = Playlist.objects.get(id=playlist_id, user=request.user)
             playlist_tracks = PlaylistTrack.objects.filter(playlist=playlist).order_by("position")
             for pt in playlist_tracks:
-                queue.append(pt.track.id)
                 added_ids.append(pt.track.id)
         except Playlist.DoesNotExist:
             return error_response("Playlist not found", status.HTTP_404_NOT_FOUND)
 
+    if len(queue) + len(added_ids) > MAX_MUSIC_QUEUE_LENGTH:
+        return simple_error_response(
+            f"Queue cannot exceed {MAX_MUSIC_QUEUE_LENGTH} tracks.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+    queue.extend(added_ids)
     set_user_queue_in_cache(request.user.id, queue)
 
     state = get_user_playback_state_from_cache(request.user.id)
@@ -1527,15 +1616,15 @@ def add_to_queue(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def remove_from_queue(request):
-    position = request.data.get("position")
-    if position is None:
-        return simple_error_response("position parameter is required.")
+    serializer = QueueRemoveSerializer(data=request.data)
+    if not serializer.is_valid():
+        return simple_error_response(
+            "Invalid queue removal payload.",
+            serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
 
-    try:
-        position = int(position)
-    except (TypeError, ValueError):
-        return simple_error_response("position must be an integer.")
-
+    position = serializer.validated_data["position"]
     queue = get_user_queue_from_cache(request.user.id)
     if not (0 <= position < len(queue)):
         return simple_error_response("Invalid position.")
@@ -1555,17 +1644,16 @@ def remove_from_queue(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def reorder_queue(request):
-    old_pos = request.data.get("old_position")
-    new_pos = request.data.get("new_position")
+    serializer = QueueReorderSerializer(data=request.data)
+    if not serializer.is_valid():
+        return simple_error_response(
+            "Invalid queue reorder payload.",
+            serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
 
-    if old_pos is None or new_pos is None:
-        return simple_error_response("old_position and new_position are required.")
-
-    try:
-        old_pos = int(old_pos)
-        new_pos = int(new_pos)
-    except (TypeError, ValueError):
-        return simple_error_response("positions must be integers.")
+    old_pos = serializer.validated_data["old_position"]
+    new_pos = serializer.validated_data["new_position"]
 
     queue = get_user_queue_from_cache(request.user.id)
     if not (0 <= old_pos < len(queue)) or not (0 <= new_pos < len(queue)):
@@ -1619,9 +1707,14 @@ def toggle_shuffle(request):
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def set_repeat(request):
-    mode = request.data.get("mode")
-    if mode not in ("off", "track", "queue"):
-        return simple_error_response("Invalid repeat mode. Use: 'off', 'track', or 'queue'.")
+    serializer = RepeatModeSerializer(data=request.data)
+    if not serializer.is_valid():
+        return simple_error_response(
+            "Invalid repeat mode. Use: 'off', 'track', or 'queue'.",
+            serializer.errors,
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    mode = serializer.validated_data["mode"]
     state = get_user_playback_state_from_cache(request.user.id)
     state["repeat"] = mode
     set_user_playback_state_in_cache(request.user.id, state)
@@ -1634,25 +1727,24 @@ def playback_state(request):
     state = get_user_playback_state_from_cache(request.user.id)
 
     if request.method == "POST":
-        is_playing = request.data.get("is_playing")
-        progress = request.data.get("progress_seconds")
-        current_index = request.data.get("current_index")
+        serializer = PlaybackStateUpdateSerializer(data=request.data)
+        if not serializer.is_valid():
+            return simple_error_response(
+                "Invalid playback state payload.",
+                serializer.errors,
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
 
-        if is_playing is not None:
-            state["is_playing"] = bool(is_playing)
-        if progress is not None:
-            try:
-                state["progress_seconds"] = int(progress)
-            except (TypeError, ValueError):
-                return simple_error_response("progress_seconds must be an integer.")
-        if current_index is not None:
-            try:
-                current_index = int(current_index)
-                queue = get_user_queue_from_cache(request.user.id)
-                if 0 <= current_index < len(queue):
-                    state["current_index"] = current_index
-            except (TypeError, ValueError):
-                return simple_error_response("current_index must be an integer.")
+        validated = serializer.validated_data
+        if "is_playing" in validated:
+            state["is_playing"] = validated["is_playing"]
+        if "progress_seconds" in validated:
+            state["progress_seconds"] = validated["progress_seconds"]
+        if "current_index" in validated:
+            current_index = validated["current_index"]
+            queue = get_user_queue_from_cache(request.user.id)
+            if 0 <= current_index < len(queue):
+                state["current_index"] = current_index
 
         set_user_playback_state_in_cache(request.user.id, state)
 
@@ -1862,19 +1954,20 @@ def get_daily_contributions(request):
 @permission_classes([IsAuthenticated])
 def get_monthly_contributions(request):
     user = request.user
-    year = request.query_params.get("year")
-    month = request.query_params.get("month")
+    query_serializer = MonthlyContributionQuerySerializer(data=request.query_params)
+    if not query_serializer.is_valid():
+        return error_response(
+            "Invalid year or month",
+            status.HTTP_400_BAD_REQUEST,
+            query_serializer.errors,
+        )
 
-    if not year or not month:
-        now = timezone.localdate()
+    now = timezone.localdate()
+    year = query_serializer.validated_data.get("year")
+    month = query_serializer.validated_data.get("month")
+    if year is None or month is None:
         year = now.year
         month = now.month
-
-    try:
-        year = int(year)
-        month = int(month)
-    except ValueError:
-        return error_response("Invalid year or month", status.HTTP_400_BAD_REQUEST)
 
     contributions = DailyContribution.objects.filter(
         user=user,
@@ -1889,7 +1982,14 @@ def get_monthly_contributions(request):
 @permission_classes([IsAuthenticated])
 def get_contribution_heatmap(request):
     user = request.user
-    days = int(request.query_params.get("days", 30))
+    query_serializer = ContributionHeatmapQuerySerializer(data=request.query_params)
+    if not query_serializer.is_valid():
+        return error_response(
+            "Invalid query parameters.",
+            status.HTTP_400_BAD_REQUEST,
+            query_serializer.errors,
+        )
+    days = query_serializer.validated_data["days"]
     
     cache_key = f"{get_user_contrib_cache_key(user)}_heatmap_{days}"
     cached_data = cache.get(cache_key)

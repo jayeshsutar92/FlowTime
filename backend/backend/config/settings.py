@@ -27,12 +27,19 @@ def env_list(name, default=None):
     return [item.strip().rstrip("/") for item in value.split(",") if item.strip()]
 
 
+def env_bool(name, default=False):
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
 SECRET_KEY = os.getenv("SECRET_KEY", "")
 
-DEBUG = os.getenv("DEBUG", "False").strip().lower() in ("1", "true", "yes", "on")
+DEBUG = env_bool("DEBUG", False)
 
 ALLOWED_HOSTS = [
     host.strip()
@@ -162,10 +169,6 @@ FRONTEND_ORIGINS = env_list(
     ],
 )
 CORS_ALLOWED_ORIGINS = FRONTEND_ORIGINS
-CORS_ALLOWED_ORIGIN_REGEXES = [
-    r"^https:\/\/flow-time-[a-zA-Z0-9-]+\.vercel\.app$",
-]
-CORS_ALLOW_CREDENTIALS = True
 CSRF_TRUSTED_ORIGINS = FRONTEND_ORIGINS
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
@@ -187,16 +190,27 @@ if IS_PRODUCTION:
             "SECRET_KEY must be a non-default secret of at least 50 characters in production."
         )
 
+def env_samesite(name, default="Lax"):
+    value = os.getenv(name)
+    if not value:
+        return default
+    normalized = value.strip().capitalize()
+    return normalized if normalized in ("Lax", "Strict", "None") else default
+
+
+CSRF_COOKIE_SAMESITE = env_samesite("CSRF_COOKIE_SAMESITE", "Lax")
+SESSION_COOKIE_SAMESITE = env_samesite("SESSION_COOKIE_SAMESITE", "Lax")
+CSRF_COOKIE_SECURE = env_bool("CSRF_COOKIE_SECURE", IS_PRODUCTION)
+SESSION_COOKIE_SECURE = env_bool("SESSION_COOKIE_SECURE", IS_PRODUCTION)
+SESSION_COOKIE_HTTPONLY = True
+
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = "DENY"
 if IS_PRODUCTION:
-    CSRF_COOKIE_SAMESITE = "None"
-    SESSION_COOKIE_SAMESITE = "None"
-    CSRF_COOKIE_SECURE = True
-    SESSION_COOKIE_SECURE = True
-else:
-    CSRF_COOKIE_SAMESITE = "Lax"
-    SESSION_COOKIE_SAMESITE = "Lax"
-    CSRF_COOKIE_SECURE = False
-    SESSION_COOKIE_SECURE = False
+    SECURE_SSL_REDIRECT = env_bool("SECURE_SSL_REDIRECT", True)
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
 
 EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
 DEFAULT_FROM_EMAIL = "noreply@focusflow.local"
@@ -211,6 +225,9 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
+    'DEFAULT_PERMISSION_CLASSES': (
+        'rest_framework.permissions.IsAuthenticated',
+    ),
     'DEFAULT_THROTTLE_CLASSES': (
         'rest_framework.throttling.AnonRateThrottle',
         'rest_framework.throttling.UserRateThrottle',
@@ -221,6 +238,8 @@ REST_FRAMEWORK = {
         'user': '1000/day',
         'login': '5/min',
         'otp': '3/min',
+        'signup': '5/hour',
+        'token_refresh': '30/min',
     }
 }
 
