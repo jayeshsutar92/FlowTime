@@ -29,6 +29,7 @@ from .serializers import (
     AnalyticsQuerySerializer,
     ContributionHeatmapQuerySerializer,
     FavoriteTrackActionSerializer,
+    FlowTimeTokenObtainPairSerializer,
     ForgotPasswordSerializer,
     LoginSerializer,
     MonthlyContributionQuerySerializer,
@@ -481,7 +482,7 @@ def login_user(request):
         if not verify_and_consume_otp(otp_record, otp):
             return Response({"error": "Invalid credentials."}, status=status.HTTP_400_BAD_REQUEST)
 
-    refresh = RefreshToken.for_user(user)
+    refresh = FlowTimeTokenObtainPairSerializer.get_token(user)
     access_token = str(refresh.access_token)
 
     return success_response(
@@ -491,6 +492,21 @@ def login_user(request):
             "access": access_token,
             "refresh": str(refresh),
             "is_admin": user.is_staff,
+        },
+    )
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def me(request):
+    return success_response(
+        "Profile fetched",
+        {
+            "id": request.user.id,
+            "username": request.user.username,
+            "email": request.user.email,
+            "is_staff": bool(request.user.is_staff),
+            "is_admin": bool(request.user.is_staff),
         },
     )
 
@@ -1388,6 +1404,13 @@ def upload_music(request):
     if not uploaded_files:
         return simple_error_response("No files provided.")
 
+    MAX_UPLOAD_FILES = 10
+    if len(uploaded_files) > MAX_UPLOAD_FILES:
+        return simple_error_response(
+            f"Cannot upload more than {MAX_UPLOAD_FILES} files in a single request.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
     duration = parse_optional_int(request.data.get("duration"), "duration")
     if isinstance(duration, str):
         return simple_error_response(duration)
@@ -1837,9 +1860,12 @@ def get_user_contrib_cache_key(user):
 
 
 def invalidate_user_contrib_cache(user):
-    # Increment the version to invalidate old cache
-    version = cache.get(f"user_{user.id}_contrib_cache_version", 1)
-    cache.set(f"user_{user.id}_contrib_cache_version", version + 1, timeout=86400 * 30)
+    key = f"user_{user.id}_contrib_cache_version"
+    try:
+        cache.get_or_set(key, 1, timeout=86400 * 30)
+        cache.incr(key)
+    except Exception as e:
+        logger.warning("Failed to invalidate contribution cache for user %s: %s", user.id, e)
 
 
 @api_view(["GET", "POST"])

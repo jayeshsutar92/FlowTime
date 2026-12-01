@@ -23,7 +23,13 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 COPY . /app
 
-RUN chmod +x /app/docker-entrypoint.sh
+RUN addgroup --system appgroup && \
+    adduser --system --ingroup appgroup --home /home/appuser appuser && \
+    mkdir -p /app/media /app/staticfiles /home/appuser/.gunicorn && \
+    chmod +x /app/docker-entrypoint.sh && \
+    chown -R appuser:appgroup /app /home/appuser
+
+USER appuser
 
 EXPOSE 8000
 

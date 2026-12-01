@@ -3,8 +3,17 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
 from rest_framework import serializers
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from .models import MusicTrack, Preset, Session, Playlist, PlaylistTrack, FavoriteTrack, DailyContribution
+
+
+class FlowTimeTokenObtainPairSerializer(TokenObtainPairSerializer):
+    @classmethod
+    def get_token(cls, user):
+        token = super().get_token(user)
+        token["is_staff"] = bool(user.is_staff)
+        return token
 
 
 class MusicTrackSerializer(serializers.ModelSerializer):
