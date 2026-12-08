@@ -41,9 +41,10 @@ class BrevoAPIEmailBackend(BaseEmailBackend):
         sender_name, sender_email = parseaddr(
             message.from_email or settings.DEFAULT_FROM_EMAIL
         )
+        resolved_name = sender_name or getattr(settings, "DEFAULT_FROM_NAME", "").strip()
         sender = {"email": sender_email or settings.DEFAULT_FROM_EMAIL}
-        if sender_name:
-            sender["name"] = sender_name
+        if resolved_name:
+            sender["name"] = resolved_name
 
         payload = {
             "sender": sender,
@@ -76,11 +77,27 @@ class BrevoAPIEmailBackend(BaseEmailBackend):
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
                 if response.status < 200 or response.status >= 300:
+                    logger.error(
+                        "Brevo API email delivery failed: status=%s code=unexpected_status",
+                        response.status,
+                    )
                     raise RuntimeError(
                         f"Brevo API returned unexpected status {response.status}."
                     )
         except urllib.error.HTTPError as exc:
-            logger.error("Brevo API email delivery failed with HTTP status=%s", exc.code)
+            error_code = "unknown"
+            try:
+                raw_body = exc.read().decode("utf-8", errors="ignore")
+                parsed = json.loads(raw_body) if raw_body else {}
+                if isinstance(parsed, dict) and parsed.get("code"):
+                    error_code = str(parsed["code"])
+            except Exception:
+                error_code = "unreadable_response"
+            logger.error(
+                "Brevo API email delivery failed: status=%s code=%s",
+                exc.code,
+                error_code,
+            )
             raise RuntimeError("Brevo email delivery failed.") from None
         except urllib.error.URLError as exc:
             logger.error("Brevo API connection error: %s", type(exc.reason).__name__)
