@@ -1,9 +1,26 @@
 import React, { useState } from "react";
+import axios from "axios";
 import { useNavigate } from "react-router-dom";
 import api, { ensureCsrfCookie } from "../services/api";
 import { useAuth } from "../contexts/AuthContext";
 
 type AuthView = "login" | "signup" | "forgot_password" | "reset_password" | "otp_login";
+
+interface ApiErrorPayload {
+  error?: unknown;
+  detail?: unknown;
+  details?: unknown;
+  data?: unknown;
+  message?: unknown;
+}
+
+interface LoginResponseData {
+  data?: {
+    access?: string;
+    refresh?: string;
+    is_admin?: boolean;
+  };
+}
 
 const stringifyErrorValue = (value: unknown): string => {
   if (typeof value === "string") return value;
@@ -27,24 +44,35 @@ export default function Auth() {
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [otp, setOtp] = useState("");
-  const [otpHint, setOtpHint] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  
+
   const navigate = useNavigate();
   const { login } = useAuth();
+
+  const switchView = (nextView: AuthView) => {
+    setError(null);
+    setMessage(null);
+    setView(nextView);
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setOtpHint(null);
     setLoading(true);
     try {
-      const { data } = await api.post("/login/", { identifier, password });
+      const { data } = await api.post<LoginResponseData>("/login/", {
+        identifier: identifier.trim(),
+        password,
+      });
+      if (!data?.data?.access || !data?.data?.refresh) {
+        setError("Unexpected login response from server. Please try again.");
+        return;
+      }
       login(data.data.access, data.data.refresh, data.data.is_admin);
       navigate("/timer");
-    } catch (err: any) {
+    } catch (err: unknown) {
       handleError(err);
     } finally {
       setLoading(false);
@@ -54,14 +82,22 @@ export default function Auth() {
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setOtpHint(null);
     setLoading(true);
     try {
-      await api.post("/signup/", { identifier, password });
-      const { data } = await api.post("/login/", { identifier, password });
+      const cleanIdentifier = identifier.trim();
+      await api.post("/signup/", { identifier: cleanIdentifier, password });
+      const { data } = await api.post<LoginResponseData>("/login/", {
+        identifier: cleanIdentifier,
+        password,
+      });
+      if (!data?.data?.access || !data?.data?.refresh) {
+        setError("Account created, but automatic sign-in failed. Please sign in manually.");
+        setView("login");
+        return;
+      }
       login(data.data.access, data.data.refresh, data.data.is_admin);
       navigate("/timer");
-    } catch (err: any) {
+    } catch (err: unknown) {
       handleError(err);
     } finally {
       setLoading(false);
@@ -72,15 +108,25 @@ export default function Auth() {
     e.preventDefault();
     setError(null);
     setMessage(null);
-    setOtpHint(null);
+
+    const cleanIdentifier = identifier.trim();
+    if (!cleanIdentifier) {
+      setError("Please enter your email address or username.");
+      return;
+    }
+
     setLoading(true);
     try {
       await ensureCsrfCookie();
-      const { data } = await api.post("/forgot-password/", { identifier });
-      setMessage("If the account exists, an OTP has been sent.");
-      setOtpHint(data?.otp ?? null);
+      await api.post("/forgot-password/", { identifier: cleanIdentifier });
+      setIdentifier(cleanIdentifier);
+      setOtp("");
+      setNewPassword("");
+      setMessage(
+        "If an account exists, a 6-digit reset OTP has been sent to your registered email. Please check your inbox and spam folder."
+      );
       setView("reset_password");
-    } catch (err: any) {
+    } catch (err: unknown) {
       handleError(err);
     } finally {
       setLoading(false);
@@ -91,17 +137,36 @@ export default function Auth() {
     e.preventDefault();
     setError(null);
     setMessage(null);
-    setOtpHint(null);
+
+    const cleanIdentifier = identifier.trim();
+    const cleanOtp = otp.trim();
+    if (!cleanIdentifier) {
+      setError("Please enter your email address or username.");
+      return;
+    }
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setError("Please enter the 6-digit numeric OTP from your email.");
+      return;
+    }
+    if (!newPassword) {
+      setError("Please enter a new password.");
+      return;
+    }
+
     setLoading(true);
     try {
       await ensureCsrfCookie();
-      await api.post("/reset-password/", { identifier, otp, new_password: newPassword });
-      setMessage("Password reset successful. You can now login.");
+      await api.post("/reset-password/", {
+        identifier: cleanIdentifier,
+        otp: cleanOtp,
+        new_password: newPassword,
+      });
+      setMessage("Password reset successful. You can now sign in with your new password.");
       setView("login");
       setPassword("");
       setOtp("");
       setNewPassword("");
-    } catch (err: any) {
+    } catch (err: unknown) {
       handleError(err);
     } finally {
       setLoading(false);
@@ -112,15 +177,12 @@ export default function Auth() {
     e.preventDefault();
     setError(null);
     setMessage(null);
-    setOtpHint(null);
     setLoading(true);
     try {
-      // Using forgot-password to generate OTP for login, as they share the same OTP verification logic without purpose restriction.
       await ensureCsrfCookie();
-      const { data } = await api.post("/forgot-password/", { identifier });
-      setMessage("An OTP has been generated for login.");
-      setOtpHint(data?.otp ?? null);
-    } catch (err: any) {
+      await api.post("/forgot-password/", { identifier: identifier.trim() });
+      setMessage("If an account exists, an OTP email has been sent. Check your inbox and spam folder.");
+    } catch (err: unknown) {
       handleError(err);
     } finally {
       setLoading(false);
@@ -130,42 +192,66 @@ export default function Auth() {
   const handleOtpLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setOtpHint(null);
     setLoading(true);
     try {
-      const { data } = await api.post("/login/", { identifier, otp });
+      const { data } = await api.post<LoginResponseData>("/login/", {
+        identifier: identifier.trim(),
+        otp: otp.trim(),
+      });
+      if (!data?.data?.access || !data?.data?.refresh) {
+        setError("Unexpected login response from server. Please try again.");
+        return;
+      }
       login(data.data.access, data.data.refresh, data.data.is_admin);
       navigate("/timer");
-    } catch (err: any) {
+    } catch (err: unknown) {
       handleError(err);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleError = (err: any) => {
-    const data = err?.response?.data;
-    if (data?.error) {
-      setError(stringifyErrorValue(data.error));
-      return;
+  const handleError = (err: unknown) => {
+    if (axios.isAxiosError<ApiErrorPayload>(err)) {
+      if (!err.response) {
+        setError("Network error. Please check your connection and try again.");
+        return;
+      }
+      const status = err.response.status;
+      const data = err.response.data;
+
+      if (status === 429) {
+        const throttleMsg = stringifyErrorValue(data?.detail || data?.error || data?.message);
+        setError(throttleMsg || "Too many requests. Please wait a moment before trying again.");
+        return;
+      }
+
+      if (data?.error) {
+        setError(stringifyErrorValue(data.error));
+        return;
+      }
+      if (data?.detail) {
+        setError(stringifyErrorValue(data.detail));
+        return;
+      }
+      if (data?.details) {
+        setError(stringifyErrorValue(data.details));
+        return;
+      }
+      if (data?.data) {
+        setError(stringifyErrorValue(data.data));
+        return;
+      }
+      if (data?.message) {
+        setError(stringifyErrorValue(data.message));
+        return;
+      }
+      if (status >= 500) {
+        setError("Server error while processing your request. Please try again later.");
+        return;
+      }
     }
-    if (data?.detail) {
-      setError(stringifyErrorValue(data.detail));
-      return;
-    }
-    if (data?.details) {
-      setError(stringifyErrorValue(data.details));
-      return;
-    }
-    if (data?.data) {
-      setError(stringifyErrorValue(data.data));
-      return;
-    }
-    if (data?.message) {
-      setError(stringifyErrorValue(data.message));
-      return;
-    }
-    if (err?.message) {
+    if (err instanceof Error && err.message) {
       setError(err.message);
       return;
     }
@@ -186,29 +272,19 @@ export default function Auth() {
           {view === "login" && "Enter your details to access your focus hub."}
           {view === "signup" && "Start your deep work journey."}
           {view === "forgot_password" && "Enter your email to receive a reset code."}
-          {view === "reset_password" && "Enter the OTP sent to your email and a new password."}
+          {view === "reset_password" && "Enter the 6-digit OTP from your email and a new password."}
           {view === "otp_login" && "Login without a password using an OTP."}
         </p>
 
         {error && (
-          <div className="bg-error/10 border border-error/20 text-error p-3 rounded-lg mb-6 text-sm">
+          <div className="bg-error/10 border border-error/20 text-error p-3 rounded-lg mb-6 text-sm" role="alert">
             {error}
           </div>
         )}
-        
+
         {message && (
-          <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 p-3 rounded-lg mb-6 text-sm">
+          <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 p-3 rounded-lg mb-6 text-sm" role="status">
             {message}
-            {(view === "forgot_password" || view === "otp_login") && (
-              <div className="text-[11px] text-emerald-300/90 mt-2">
-                Check backend console for OTP
-              </div>
-            )}
-            {otpHint && (
-              <div className="text-[11px] text-emerald-300/90 mt-1">
-                OTP: {otpHint}
-              </div>
-            )}
           </div>
         )}
 
@@ -228,7 +304,7 @@ export default function Auth() {
             <div className="space-y-2">
               <div className="flex justify-between items-center">
                 <label className="text-on-surface-variant font-label-sm text-xs tracking-widest uppercase">Password</label>
-                <button type="button" onClick={() => setView("forgot_password")} className="text-primary text-xs hover:underline">Forgot?</button>
+                <button type="button" onClick={() => switchView("forgot_password")} className="text-primary text-xs hover:underline">Forgot?</button>
               </div>
               <input
                 type="password"
@@ -247,11 +323,11 @@ export default function Auth() {
               {loading ? <span className="animate-spin h-5 w-5 border-2 border-white/20 border-t-white rounded-full"></span> : "Sign In"}
             </button>
             <div className="text-center flex flex-col gap-2">
-              <button type="button" onClick={() => setView("otp_login")} className="text-on-surface-variant text-sm hover:text-white transition-colors">
+              <button type="button" onClick={() => switchView("otp_login")} className="text-on-surface-variant text-sm hover:text-white transition-colors">
                 Login with OTP instead
               </button>
               <p className="text-on-surface-variant text-sm">
-                Don't have an account? <button type="button" onClick={() => setView("signup")} className="text-primary hover:underline font-medium">Sign up</button>
+                Don't have an account? <button type="button" onClick={() => switchView("signup")} className="text-primary hover:underline font-medium">Sign up</button>
               </p>
             </div>
           </form>
@@ -289,7 +365,7 @@ export default function Auth() {
               {loading ? <span className="animate-spin h-5 w-5 border-2 border-white/20 border-t-white rounded-full"></span> : "Sign Up"}
             </button>
             <p className="text-center text-on-surface-variant text-sm">
-              Already have an account? <button type="button" onClick={() => setView("login")} className="text-primary hover:underline font-medium">Sign in</button>
+              Already have an account? <button type="button" onClick={() => switchView("login")} className="text-primary hover:underline font-medium">Sign in</button>
             </p>
           </form>
         )}
@@ -315,10 +391,10 @@ export default function Auth() {
               {loading ? <span className="animate-spin h-5 w-5 border-2 border-white/20 border-t-white rounded-full"></span> : "Send OTP"}
             </button>
             <div className="text-center flex flex-col gap-2">
-              <button type="button" onClick={() => setView("reset_password")} className="text-primary text-sm hover:underline">
+              <button type="button" onClick={() => switchView("reset_password")} className="text-primary text-sm hover:underline">
                 Already have an OTP?
               </button>
-              <button type="button" onClick={() => setView("login")} className="text-on-surface-variant text-sm hover:text-white transition-colors">
+              <button type="button" onClick={() => switchView("login")} className="text-on-surface-variant text-sm hover:text-white transition-colors">
                 Back to Login
               </button>
             </div>
@@ -339,9 +415,11 @@ export default function Auth() {
               />
             </div>
             <div className="space-y-2">
-              <label className="text-on-surface-variant font-label-sm text-xs tracking-widest uppercase">OTP</label>
+              <label className="text-on-surface-variant font-label-sm text-xs tracking-widest uppercase">6-Digit OTP</label>
               <input
                 type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
                 required
                 value={otp}
                 onChange={(e) => setOtp(e.target.value)}
@@ -367,9 +445,14 @@ export default function Auth() {
             >
               {loading ? <span className="animate-spin h-5 w-5 border-2 border-white/20 border-t-white rounded-full"></span> : "Reset Password"}
             </button>
-            <button type="button" onClick={() => setView("login")} className="w-full text-center text-on-surface-variant text-sm hover:text-white transition-colors">
-              Back to Login
-            </button>
+            <div className="text-center flex flex-col gap-2">
+              <button type="button" onClick={() => switchView("forgot_password")} className="text-primary text-sm hover:underline">
+                Resend OTP
+              </button>
+              <button type="button" onClick={() => switchView("login")} className="w-full text-center text-on-surface-variant text-sm hover:text-white transition-colors">
+                Back to Login
+              </button>
+            </div>
           </form>
         )}
 
@@ -389,7 +472,7 @@ export default function Auth() {
                 <button
                   type="button"
                   onClick={handleRequestOtpLogin}
-                  disabled={loading || !identifier}
+                  disabled={loading || !identifier.trim()}
                   className="bg-[#1E2638] hover:bg-[#2A344A] text-white px-4 py-3 rounded-xl text-sm font-medium transition-colors disabled:opacity-50"
                 >
                   Get OTP
@@ -400,6 +483,8 @@ export default function Auth() {
               <label className="text-on-surface-variant font-label-sm text-xs tracking-widest uppercase">OTP</label>
               <input
                 type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
                 required
                 value={otp}
                 onChange={(e) => setOtp(e.target.value)}
@@ -410,12 +495,12 @@ export default function Auth() {
             <button
               type="button"
               onClick={handleOtpLoginSubmit}
-              disabled={loading || !otp || !identifier}
+              disabled={loading || !otp.trim() || !identifier.trim()}
               className="w-full bg-[#2563EB] hover:bg-blue-500 text-white py-3.5 rounded-xl font-medium shadow-[0_4px_20px_rgba(37,99,235,0.2)] transition-colors flex justify-center items-center"
             >
               {loading ? <span className="animate-spin h-5 w-5 border-2 border-white/20 border-t-white rounded-full"></span> : "Sign In with OTP"}
             </button>
-            <button type="button" onClick={() => setView("login")} className="w-full text-center text-on-surface-variant text-sm hover:text-white transition-colors">
+            <button type="button" onClick={() => switchView("login")} className="w-full text-center text-on-surface-variant text-sm hover:text-white transition-colors">
               Login with Password instead
             </button>
           </form>

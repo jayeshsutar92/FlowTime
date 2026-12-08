@@ -93,8 +93,8 @@ export default function CustomTimer() {
   }, [userId]);
 
   const blocker = useBlocker(
-    ({ currentValue, nextLocation }) =>
-      isActive && sessionState !== "idle" && currentValue.pathname !== nextLocation.pathname
+    ({ currentLocation, nextLocation }) =>
+      isActive && sessionState !== "idle" && currentLocation.pathname !== nextLocation.pathname
   );
 
   useEffect(() => {

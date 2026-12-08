@@ -1,4 +1,4 @@
-import { useState } from "react";
+import React, { useState } from "react";
 import { useMusic, Track } from "../contexts/MusicContext";
 import { Play, Pause, Heart, Trash2, Plus, Upload, ListMusic, ArrowUp, ArrowDown, Waves, PlusCircle, Check } from "lucide-react";
 import { cn } from "../lib/utils";

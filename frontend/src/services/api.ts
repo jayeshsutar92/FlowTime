@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import axios from "axios";
+import axios, { AxiosHeaders } from "axios";
 
 const normalizeApiBaseUrl = (value: string) => {
   const apiUrl = value.trim();
@@ -88,17 +88,18 @@ const getCookie = (name: string) => {
 
 api.interceptors.request.use((config) => {
   const method = (config.method || "get").toLowerCase();
+  const headers = AxiosHeaders.from(config.headers);
   if (!["get", "head", "options"].includes(method)) {
     const csrfToken = getCookie("csrftoken") || memoryCsrfToken;
     if (csrfToken) {
-      config.headers = config.headers || {};
-      config.headers["X-CSRFToken"] = csrfToken;
+      headers.set("X-CSRFToken", csrfToken);
     }
   }
   const token = localStorage.getItem("flowtime_token");
   if (token) {
-    config.headers.Authorization = `Bearer ${token}`; 
+    headers.set("Authorization", `Bearer ${token}`);
   }
+  config.headers = headers;
   return config;
 });
 

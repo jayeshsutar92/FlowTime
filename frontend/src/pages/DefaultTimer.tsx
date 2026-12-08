@@ -47,8 +47,8 @@ export default function Timer() {
   const breakSoundPlayedRef = useRef(false);
 
   const blocker = useBlocker(
-    ({ currentValue, nextLocation }) =>
-      isActive && sessionState !== "idle" && currentValue.pathname !== nextLocation.pathname
+    ({ currentLocation, nextLocation }) =>
+      isActive && sessionState !== "idle" && currentLocation.pathname !== nextLocation.pathname
   );
 
   useEffect(() => {
