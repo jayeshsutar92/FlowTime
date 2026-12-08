@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.hashers import make_password
+from django.core.cache import cache
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -13,6 +14,9 @@ User = get_user_model()
 
 
 class AuthApiTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+
     def test_signup_creates_user_with_hashed_password_from_email_identifier(self):
         response = self.client.post(
             "/api/signup/",
@@ -83,7 +87,7 @@ class AuthApiTests(APITestCase):
         )
         otp_record = OTPVerification.objects.create(
             user=user,
-            purpose=OTPVerification.PURPOSE_RESET,
+            purpose=OTPVerification.PURPOSE_LOGIN,
             code=make_password("123456"),
             expires_at=timezone.now() + timedelta(minutes=5),
         )
@@ -98,6 +102,29 @@ class AuthApiTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertTrue(response.data["data"]["token"])
         self.assertTrue(otp_record.is_used)
+
+    def test_login_rejects_reset_otp_purpose(self):
+        user = User.objects.create_user(
+            username="user@example.com",
+            email="user@example.com",
+            password="StrongPass123!",
+        )
+        otp_record = OTPVerification.objects.create(
+            user=user,
+            purpose=OTPVerification.PURPOSE_RESET,
+            code=make_password("123456"),
+            expires_at=timezone.now() + timedelta(minutes=5),
+        )
+
+        response = self.client.post(
+            "/api/login/",
+            {"identifier": "user@example.com", "otp": "123456"},
+            format="json",
+        )
+
+        otp_record.refresh_from_db()
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(otp_record.is_used)
 
     def test_login_rejects_both_password_and_otp(self):
         response = self.client.post(
@@ -122,7 +149,7 @@ class AuthApiTests(APITestCase):
         )
         OTPVerification.objects.create(
             user=user,
-            purpose=OTPVerification.PURPOSE_RESET,
+            purpose=OTPVerification.PURPOSE_LOGIN,
             code=make_password("123456"),
             expires_at=timezone.now() + timedelta(minutes=5),
         )
@@ -151,6 +178,7 @@ class AuthApiTests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["message"], "If account exists, OTP sent")
+        self.assertNotIn("otp", response.data)
         otp_record = OTPVerification.objects.get(user=user)
         self.assertEqual(otp_record.purpose, OTPVerification.PURPOSE_RESET)
         self.assertFalse(otp_record.is_used)

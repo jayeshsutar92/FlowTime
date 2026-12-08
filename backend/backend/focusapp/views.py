@@ -383,6 +383,10 @@ def generate_otp(length=6):
 
 
 def create_reset_otp(user):
+    if not user.email:
+        logger.info("Skipping reset OTP email for user_id=%s without email.", user.id)
+        return
+
     otp = generate_otp()
     expires_at = timezone.now() + timedelta(minutes=5)
     OTPVerification.objects.filter(
@@ -398,18 +402,28 @@ def create_reset_otp(user):
         is_used=False,
     )
     logger.info("Generated reset OTP for user_id=%s", user.id)
-    if user.email:
+    try:
         send_mail(
-            "FocusFlow password reset OTP",
-            f"Your OTP is {otp}. It expires in 5 minutes.",
+            "FlowTime Password Reset OTP",
+            (
+                f"Your FlowTime password reset OTP is: {otp}\n\n"
+                "This code expires in 5 minutes. "
+                "If you did not request a password reset, you can safely ignore this email."
+            ),
             settings.DEFAULT_FROM_EMAIL,
             [user.email],
             fail_silently=False,
         )
         logger.info("Sent reset OTP email to user_id=%s", user.id)
-    else:
-        logger.info("Reset OTP for user_id=%s is %s", user.id, otp)
-    return otp
+    except Exception as exc:
+        otp_record.is_used = True
+        otp_record.save(update_fields=["is_used"])
+        logger.error(
+            "Failed to send reset OTP email for user_id=%s: %s",
+            user.id,
+            type(exc).__name__,
+        )
+        raise RuntimeError("Email delivery failed.") from None
 
 
 MAX_OTP_ATTEMPTS = 5
@@ -477,6 +491,7 @@ def login_user(request):
     else:
         otp_record = OTPVerification.objects.filter(
             user=user,
+            purpose=OTPVerification.PURPOSE_LOGIN,
             is_used=False,
         ).first()
         if not verify_and_consume_otp(otp_record, otp):
@@ -558,15 +573,16 @@ def forgot_password(request):
         )
 
     user = get_user_by_identifier(serializer.validated_data["identifier"])
-    otp_value = None
     if user is not None:
-        otp_value = create_reset_otp(user)
+        try:
+            create_reset_otp(user)
+        except RuntimeError:
+            return error_response(
+                "Unable to send password reset email right now. Please try again later.",
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
-    extra = {}
-    if settings.DEBUG and otp_value:
-        extra["otp"] = otp_value
-
-    return success_response("If account exists, OTP sent", None, **extra)
+    return success_response("If account exists, OTP sent", None)
 
 
 @api_view(["POST"])

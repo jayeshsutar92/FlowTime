@@ -92,8 +92,10 @@ class Preset(models.Model):
 
 class OTPVerification(models.Model):
     PURPOSE_RESET = "reset"
+    PURPOSE_LOGIN = "login"
     PURPOSE_CHOICES = [
         (PURPOSE_RESET, "Reset Password"),
+        (PURPOSE_LOGIN, "Login"),
     ]
 
     user = models.ForeignKey(
