@@ -24,7 +24,7 @@ services:
   redis:
     image: redis:7-alpine
     pull_policy: if_not_present
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-local_dev_redis_password}"]
     ports:
       - "127.0.0.1:6379:6379"
     networks:
@@ -35,17 +35,17 @@ services:
       context: ./backend/backend
       pull: false
     pull_policy: build
+    env_file:
+      - path: ./backend/backend/.env
+        required: false
     environment:
       DATABASE_URL: postgres://flowtime:flowtime@db:5432/flowtime
       EXPECT_EXISTING_DB: "true"
-      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/1
+      REDIS_URL: redis://:${REDIS_PASSWORD:-local_dev_redis_password}@redis:6379/1
       DJANGO_SETTINGS_MODULE: config.settings
       DJANGO_ENV: "${DJANGO_ENV:-development}"
       DEBUG: "${DEBUG:-True}"
       SECRET_KEY: "${SECRET_KEY:-local-dev-only-secret-key-at-least-50-characters-long-1234567890}"
-      BREVO_API_KEY: "${BREVO_API_KEY:-}"
-      DEFAULT_FROM_EMAIL: "${DEFAULT_FROM_EMAIL:-}"
-      DEFAULT_FROM_NAME: "${DEFAULT_FROM_NAME:-FlowTime}"
       FRONTEND_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
       CSRF_COOKIE_SECURE: "false"
       SESSION_COOKIE_SECURE: "false"
