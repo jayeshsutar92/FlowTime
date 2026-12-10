@@ -177,11 +177,22 @@ export default function Auth() {
     e.preventDefault();
     setError(null);
     setMessage(null);
+
+    const cleanIdentifier = identifier.trim();
+    if (!cleanIdentifier) {
+      setError("Please enter your email address or username.");
+      return;
+    }
+
     setLoading(true);
     try {
       await ensureCsrfCookie();
-      await api.post("/forgot-password/", { identifier: identifier.trim() });
-      setMessage("If an account exists, an OTP email has been sent. Check your inbox and spam folder.");
+      await api.post("/send-login-otp/", { identifier: cleanIdentifier });
+      setIdentifier(cleanIdentifier);
+      setOtp("");
+      setMessage(
+        "If an account exists, a 6-digit login OTP has been sent to your registered email. Please check your inbox and spam folder."
+      );
     } catch (err: unknown) {
       handleError(err);
     } finally {
@@ -192,11 +203,23 @@ export default function Auth() {
   const handleOtpLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    const cleanIdentifier = identifier.trim();
+    const cleanOtp = otp.trim();
+    if (!cleanIdentifier) {
+      setError("Please enter your email address or username.");
+      return;
+    }
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setError("Please enter the 6-digit numeric OTP from your email.");
+      return;
+    }
+
     setLoading(true);
     try {
       const { data } = await api.post<LoginResponseData>("/login/", {
-        identifier: identifier.trim(),
-        otp: otp.trim(),
+        identifier: cleanIdentifier,
+        otp: cleanOtp,
       });
       if (!data?.data?.access || !data?.data?.refresh) {
         setError("Unexpected login response from server. Please try again.");

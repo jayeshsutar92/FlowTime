@@ -11,13 +11,25 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
 from pathlib import Path
-import dj_database_url, os
+import dj_database_url, logging, os
 from django.core.exceptions import ImproperlyConfigured
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+load_dotenv(BASE_DIR / ".env")
 load_dotenv()
+_DOTENV_VALUES = dotenv_values(BASE_DIR / ".env")
+
+
+def env_str(name, default=""):
+    value = os.getenv(name)
+    if value is not None and value.strip():
+        return value.strip()
+    dotenv_val = _DOTENV_VALUES.get(name)
+    if dotenv_val is not None and dotenv_val.strip():
+        return dotenv_val.strip()
+    return default
 
 
 def env_list(name, default=None):
@@ -212,24 +224,33 @@ if IS_PRODUCTION:
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     SECURE_HSTS_PRELOAD = True
 
-BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
+BREVO_API_KEY = env_str("BREVO_API_KEY", "")
 EMAIL_HOST = os.getenv("EMAIL_HOST", "smtp-relay.brevo.com").strip()
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", True)
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "").strip()
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "").strip()
 EMAIL_TIMEOUT = 10
-DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "noreply@flowtime.local").strip()
-DEFAULT_FROM_NAME = os.getenv("DEFAULT_FROM_NAME", "FlowTime").strip()
+DEFAULT_FROM_EMAIL = env_str("DEFAULT_FROM_EMAIL", "noreply@flowtime.local")
+DEFAULT_FROM_NAME = env_str("DEFAULT_FROM_NAME", "FlowTime")
 
 if BREVO_API_KEY:
     EMAIL_BACKEND = "focusapp.email_backends.BrevoAPIEmailBackend"
-elif EMAIL_HOST_USER and EMAIL_HOST_PASSWORD:
-    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 elif DEBUG and not IS_PRODUCTION:
     EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
 else:
-    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    EMAIL_BACKEND = "focusapp.email_backends.BrevoAPIEmailBackend"
+
+if IS_PRODUCTION:
+    _startup_logger = logging.getLogger("focusapp")
+    if not BREVO_API_KEY:
+        _startup_logger.error(
+            "Production email misconfiguration: BREVO_API_KEY is missing."
+        )
+    if not env_str("DEFAULT_FROM_EMAIL", ""):
+        _startup_logger.error(
+            "Production email misconfiguration: DEFAULT_FROM_EMAIL is missing."
+        )
 
 LOGGING = {
     "version": 1,

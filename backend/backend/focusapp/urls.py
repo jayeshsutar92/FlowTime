@@ -10,6 +10,7 @@ urlpatterns = [
     path('me/', views.me),
     path('token/refresh/', views.custom_token_refresh),
     path('forgot-password/', views.forgot_password),
+    path('send-login-otp/', views.send_login_otp),
     path('reset-password/', views.reset_password),
     # Timers
     path('start-session/', views.start_session),

@@ -126,6 +126,53 @@ class AuthApiTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertFalse(otp_record.is_used)
 
+    def test_send_login_otp_creates_login_purpose_otp_and_hides_otp(self):
+        user = User.objects.create_user(
+            username="user@example.com",
+            email="user@example.com",
+            password="StrongPass123!",
+        )
+
+        response = self.client.post(
+            "/api/send-login-otp/",
+            {"identifier": "user@example.com"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["message"], "If account exists, login OTP sent")
+        self.assertNotIn("otp", response.data)
+        otp_record = OTPVerification.objects.get(user=user)
+        self.assertEqual(otp_record.purpose, OTPVerification.PURPOSE_LOGIN)
+        self.assertFalse(otp_record.is_used)
+
+    def test_reset_password_rejects_login_otp_purpose(self):
+        user = User.objects.create_user(
+            username="user@example.com",
+            email="user@example.com",
+            password="OldPass123!",
+        )
+        otp_record = OTPVerification.objects.create(
+            user=user,
+            purpose=OTPVerification.PURPOSE_LOGIN,
+            code=make_password("123456"),
+            expires_at=timezone.now() + timedelta(minutes=5),
+        )
+
+        response = self.client.post(
+            "/api/reset-password/",
+            {
+                "identifier": "user@example.com",
+                "otp": "123456",
+                "new_password": "NewPass123!",
+            },
+            format="json",
+        )
+
+        otp_record.refresh_from_db()
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(otp_record.is_used)
+
     def test_login_rejects_both_password_and_otp(self):
         response = self.client.post(
             "/api/login/",

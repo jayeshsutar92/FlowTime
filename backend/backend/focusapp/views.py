@@ -382,48 +382,67 @@ def generate_otp(length=6):
     return "".join(str(random.SystemRandom().randint(0, 9)) for _ in range(length))
 
 
-def create_reset_otp(user):
+def create_and_send_otp(user, purpose, subject, body_intro):
     if not user.email:
-        logger.info("Skipping reset OTP email for user_id=%s without email.", user.id)
+        logger.info("Skipping %s OTP email for user_id=%s without email.", purpose, user.id)
         return
 
     otp = generate_otp()
     expires_at = timezone.now() + timedelta(minutes=5)
     OTPVerification.objects.filter(
         user=user,
-        purpose=OTPVerification.PURPOSE_RESET,
+        purpose=purpose,
         is_used=False,
     ).update(is_used=True)
     otp_record = OTPVerification.objects.create(
         user=user,
-        purpose=OTPVerification.PURPOSE_RESET,
+        purpose=purpose,
         code=make_password(otp),
         expires_at=expires_at,
         is_used=False,
     )
-    logger.info("Generated reset OTP for user_id=%s", user.id)
+    logger.info("Generated %s OTP for user_id=%s", purpose, user.id)
     try:
         send_mail(
-            "FlowTime Password Reset OTP",
+            subject,
             (
-                f"Your FlowTime password reset OTP is: {otp}\n\n"
+                f"{body_intro}: {otp}\n\n"
                 "This code expires in 5 minutes. "
-                "If you did not request a password reset, you can safely ignore this email."
+                "If you did not request this code, you can safely ignore this email."
             ),
             settings.DEFAULT_FROM_EMAIL,
             [user.email],
             fail_silently=False,
         )
-        logger.info("Sent reset OTP email to user_id=%s", user.id)
+        logger.info("Sent %s OTP email to user_id=%s", purpose, user.id)
     except Exception as exc:
         otp_record.is_used = True
         otp_record.save(update_fields=["is_used"])
         logger.error(
-            "Failed to send reset OTP email for user_id=%s: %s",
+            "Failed to send %s OTP email for user_id=%s: %s",
+            purpose,
             user.id,
             type(exc).__name__,
         )
         raise RuntimeError("Email delivery failed.") from None
+
+
+def create_reset_otp(user):
+    create_and_send_otp(
+        user,
+        OTPVerification.PURPOSE_RESET,
+        "FlowTime Password Reset OTP",
+        "Your FlowTime password reset OTP is",
+    )
+
+
+def create_login_otp(user):
+    create_and_send_otp(
+        user,
+        OTPVerification.PURPOSE_LOGIN,
+        "FlowTime Login OTP",
+        "Your FlowTime login OTP is",
+    )
 
 
 MAX_OTP_ATTEMPTS = 5
@@ -560,14 +579,11 @@ def custom_token_refresh(request):
 
 
 
-@api_view(["POST"])
-@permission_classes([AllowAny])
-@throttle_classes([OtpRateThrottle])
-def forgot_password(request):
+def _handle_otp_email_request(request, sender_fn, validation_error_msg, delivery_error_msg, success_msg):
     serializer = ForgotPasswordSerializer(data=request.data)
     if not serializer.is_valid():
         return auth_error_response(
-            "Forgot password failed",
+            validation_error_msg,
             serializer.errors,
             status.HTTP_400_BAD_REQUEST,
         )
@@ -575,14 +591,40 @@ def forgot_password(request):
     user = get_user_by_identifier(serializer.validated_data["identifier"])
     if user is not None:
         try:
-            create_reset_otp(user)
+            sender_fn(user)
         except RuntimeError:
             return error_response(
-                "Unable to send password reset email right now. Please try again later.",
+                delivery_error_msg,
                 status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-    return success_response("If account exists, OTP sent", None)
+    return success_response(success_msg, None)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([OtpRateThrottle])
+def forgot_password(request):
+    return _handle_otp_email_request(
+        request,
+        create_reset_otp,
+        "Forgot password failed",
+        "Unable to send password reset email right now. Please try again later.",
+        "If account exists, OTP sent",
+    )
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([OtpRateThrottle])
+def send_login_otp(request):
+    return _handle_otp_email_request(
+        request,
+        create_login_otp,
+        "Login OTP request failed",
+        "Unable to send login OTP email right now. Please try again later.",
+        "If account exists, login OTP sent",
+    )
 
 
 @api_view(["POST"])

@@ -86,17 +86,20 @@ class BrevoAPIEmailBackend(BaseEmailBackend):
                     )
         except urllib.error.HTTPError as exc:
             error_code = "unknown"
+            safe_body = ""
             try:
                 raw_body = exc.read().decode("utf-8", errors="ignore")
+                safe_body = raw_body.replace(api_key, "[REDACTED]")[:500]
                 parsed = json.loads(raw_body) if raw_body else {}
                 if isinstance(parsed, dict) and parsed.get("code"):
                     error_code = str(parsed["code"])
             except Exception:
                 error_code = "unreadable_response"
             logger.error(
-                "Brevo API email delivery failed: status=%s code=%s",
+                "Brevo API email delivery failed: status=%s code=%s response=%s",
                 exc.code,
                 error_code,
+                safe_body,
             )
             raise RuntimeError("Brevo email delivery failed.") from None
         except urllib.error.URLError as exc:

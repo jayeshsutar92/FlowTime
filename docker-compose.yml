@@ -43,6 +43,9 @@ services:
       DJANGO_ENV: "${DJANGO_ENV:-development}"
       DEBUG: "${DEBUG:-True}"
       SECRET_KEY: "${SECRET_KEY:-local-dev-only-secret-key-at-least-50-characters-long-1234567890}"
+      BREVO_API_KEY: "${BREVO_API_KEY:-}"
+      DEFAULT_FROM_EMAIL: "${DEFAULT_FROM_EMAIL:-}"
+      DEFAULT_FROM_NAME: "${DEFAULT_FROM_NAME:-FlowTime}"
       FRONTEND_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
       CSRF_COOKIE_SECURE: "false"
       SESSION_COOKIE_SECURE: "false"
