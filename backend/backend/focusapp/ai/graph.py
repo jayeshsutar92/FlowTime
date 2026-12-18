@@ -30,7 +30,7 @@ from focusapp.ai.tools import (
     list_user_presets,
 )
 
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 _PRESET_PARAM_KEYS = (
     "name",
     "work_duration",
