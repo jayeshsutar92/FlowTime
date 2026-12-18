@@ -21,10 +21,16 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
-from rest_framework.throttling import SimpleRateThrottle
+from rest_framework.throttling import ScopedRateThrottle, SimpleRateThrottle
+from rest_framework.views import APIView
+from langgraph.types import Command
 
+from .ai.checkpointer import mint_thread_id, verify_thread_ownership
+from .ai.graph import get_focus_coach_graph
 from .models import MusicTrack, OTPVerification, Preset, Session, Playlist, PlaylistTrack, FavoriteTrack, DailyContribution
 from .serializers import (
+    AICoachRequestSerializer,
+    AICoachResumeSerializer,
     AdminUserSerializer,
     AnalyticsQuerySerializer,
     ContributionHeatmapQuerySerializer,
@@ -2189,3 +2195,129 @@ def get_contribution_analytics(request):
 
     cache.set(cache_key, data, timeout=3600)
     return success_response("Analytics fetched", data)
+
+
+# -----------------------------------------------------------------------------
+# AI Focus Coach
+# -----------------------------------------------------------------------------
+
+def _format_ai_coach_result(thread_id, result):
+    interrupts = result.get("__interrupt__") if isinstance(result, dict) else None
+    if interrupts:
+        first_interrupt = interrupts[0]
+        payload = getattr(first_interrupt, "value", first_interrupt)
+        return {
+            "thread_id": thread_id,
+            "status": "interrupted",
+            "interrupt": payload,
+            "reply": None,
+        }
+    reply = result.get("reply") if isinstance(result, dict) else None
+    return {
+        "thread_id": thread_id,
+        "status": "completed",
+        "interrupt": None,
+        "reply": reply,
+    }
+
+
+def _invoke_ai_coach_turn(user_id, thread_id, graph_input):
+    try:
+        graph = get_focus_coach_graph()
+        result = graph.invoke(
+            graph_input,
+            config={"configurable": {"thread_id": thread_id}},
+        )
+    except PermissionError:
+        return error_response(
+            "Thread does not belong to the authenticated user.",
+            status.HTTP_403_FORBIDDEN,
+        )
+    except ValueError:
+        return error_response(
+            "Invalid AI Focus Coach request.",
+            status.HTTP_400_BAD_REQUEST,
+        )
+    except (RuntimeError, ImportError, OSError) as exc:
+        logger.error(
+            "AI Coach runtime/database unavailable for user_id=%s (%s)",
+            user_id,
+            exc.__class__.__name__,
+        )
+        return error_response(
+            "AI Focus Coach service is temporarily unavailable. Please try again later.",
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    except Exception as exc:
+        logger.error(
+            "AI Coach invocation failed for user_id=%s (%s)",
+            user_id,
+            exc.__class__.__name__,
+        )
+        return error_response(
+            "Unable to process AI Focus Coach request right now. Please try again later.",
+            status.HTTP_502_BAD_GATEWAY,
+        )
+
+    return Response(_format_ai_coach_result(thread_id, result), status=status.HTTP_200_OK)
+
+
+class _BaseAICoachAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "ai_coach"
+
+
+class AICoachView(_BaseAICoachAPIView):
+    def post(self, request):
+        serializer = AICoachRequestSerializer(data=request.data)
+        if not serializer.is_valid():
+            return error_response(
+                "Invalid AI Coach request.",
+                status.HTTP_400_BAD_REQUEST,
+                serializer.errors,
+            )
+
+        thread_id = serializer.validated_data.get("thread_id")
+        if thread_id is None:
+            thread_id = mint_thread_id(request.user.id)
+        elif not verify_thread_ownership(thread_id, request.user.id):
+            return error_response(
+                "Thread does not belong to the authenticated user.",
+                status.HTTP_403_FORBIDDEN,
+            )
+
+        return _invoke_ai_coach_turn(
+            user_id=request.user.id,
+            thread_id=thread_id,
+            graph_input={
+                "user_id": request.user.id,
+                "thread_id": thread_id,
+                "message": serializer.validated_data["message"],
+            },
+        )
+
+
+class AICoachResumeView(_BaseAICoachAPIView):
+    def post(self, request):
+        serializer = AICoachResumeSerializer(data=request.data)
+        if not serializer.is_valid():
+            return error_response(
+                "Invalid AI Coach resume request.",
+                status.HTTP_400_BAD_REQUEST,
+                serializer.errors,
+            )
+
+        thread_id = serializer.validated_data["thread_id"]
+        if not verify_thread_ownership(thread_id, request.user.id):
+            return error_response(
+                "Thread does not belong to the authenticated user.",
+                status.HTTP_403_FORBIDDEN,
+            )
+
+        return _invoke_ai_coach_turn(
+            user_id=request.user.id,
+            thread_id=thread_id,
+            graph_input=Command(resume=serializer.validated_data["resume_value"]),
+        )
+

@@ -59,4 +59,7 @@ urlpatterns = [
     path('admin/users/', views.admin_list_users),
     path('admin/users/count/', views.admin_user_count),
     path('admin/users/<int:user_id>/', views.admin_delete_user),
+    # AI Focus Coach
+    path('ai/coach/', views.AICoachView.as_view()),
+    path('ai/coach/resume/', views.AICoachResumeView.as_view()),
 ]

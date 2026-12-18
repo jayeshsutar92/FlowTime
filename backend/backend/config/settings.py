@@ -300,6 +300,7 @@ REST_FRAMEWORK = {
         'otp': '3/min',
         'signup': '5/hour',
         'token_refresh': '30/min',
+        'ai_coach': '15/min',
     }
 }
 

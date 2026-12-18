@@ -350,3 +350,65 @@ class DailyContributionSerializer(serializers.ModelSerializer):
             "points",
         ]
 
+
+class _StrictExtraFieldsSerializer(serializers.Serializer):
+    """Base serializer rejecting unexpected client-supplied fields (e.g., user_id)."""
+
+    def validate(self, attrs):
+        if isinstance(self.initial_data, dict):
+            extra_keys = sorted(set(self.initial_data.keys()) - set(self.fields.keys()))
+            if extra_keys:
+                raise serializers.ValidationError(
+                    {key: "Unexpected field is not allowed." for key in extra_keys}
+                )
+        return attrs
+
+
+class AICoachRequestSerializer(_StrictExtraFieldsSerializer):
+    message = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=1000,
+    )
+    thread_id = serializers.CharField(
+        required=False,
+        allow_blank=False,
+        allow_null=True,
+        trim_whitespace=True,
+        max_length=128,
+    )
+
+
+class AICoachResumeSerializer(_StrictExtraFieldsSerializer):
+    thread_id = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=128,
+    )
+    resume_value = serializers.JSONField(required=True, allow_null=False)
+
+    def validate_resume_value(self, value):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                raise serializers.ValidationError("resume_value cannot be empty.")
+            if len(stripped) > 1000:
+                raise serializers.ValidationError(
+                    "resume_value must be at most 1000 characters."
+                )
+            return stripped
+        if isinstance(value, dict):
+            if not value:
+                raise serializers.ValidationError("resume_value object cannot be empty.")
+            if len(value) > 10:
+                raise serializers.ValidationError("resume_value has too many fields.")
+            return value
+        raise serializers.ValidationError(
+            "resume_value must be a non-empty string, boolean, or JSON object."
+        )
+
+
