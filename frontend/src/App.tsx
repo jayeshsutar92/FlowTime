@@ -15,6 +15,7 @@ import Dashboard from "./pages/Dashboard";
 import Contributions from "./pages/Contributions";
 import Presets from "./pages/Presets";
 import Music from "./pages/Music";
+import FocusCoach from "./pages/FocusCoach";
 import Admin from "./pages/Admin";
 import TopNav from "./components/TopNav";
 import RouteErrorBoundary from "./components/RouteErrorBoundary";
@@ -61,6 +62,7 @@ const RootRoutes = () => {
                     <Route path="/contributions" element={<Contributions key={`contributions-${location.key}`} />} />
                     <Route path="/presets" element={<Presets />} />
                     <Route path="/music" element={<Music />} />
+                    <Route path="/coach" element={<FocusCoach />} />
                     <Route path="/admin" element={<AdminRoute><Admin /></AdminRoute>} />
                     <Route path="*" element={<Navigate to="/timer" />} />
                   </Routes>

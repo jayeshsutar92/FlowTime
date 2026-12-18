@@ -15,6 +15,7 @@ export default function TopNav() {
     { name: "Contributions", path: "/contributions" },
     { name: "Presets", path: "/presets" },
     { name: "Focus Ambience", path: "/music" },
+    { name: "AI Coach", path: "/coach" },
     ...(isAdmin ? [{ name: "Admin", path: "/admin" }] : []),
   ];
 

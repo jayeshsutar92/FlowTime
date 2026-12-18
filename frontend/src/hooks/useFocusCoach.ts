@@ -18,6 +18,10 @@ export interface FocusCoachMessage {
   timestamp: string;
 }
 
+export interface UseFocusCoachOptions {
+  onPresetCreated?: () => void;
+}
+
 export interface UseFocusCoachReturn {
   messages: FocusCoachMessage[];
   threadId: string | null;
@@ -54,7 +58,9 @@ function buildMessage(
   };
 }
 
-export function useFocusCoach(): UseFocusCoachReturn {
+export function useFocusCoach(
+  options?: UseFocusCoachOptions
+): UseFocusCoachReturn {
   const [messages, setMessages] = useState<FocusCoachMessage[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [pendingInterrupt, setPendingInterrupt] =
@@ -63,6 +69,11 @@ export function useFocusCoach(): UseFocusCoachReturn {
   const [error, setError] = useState<string | null>(null);
 
   const threadIdRef = useRef<string | null>(null);
+  const pendingInterruptRef = useRef<AICoachInterrupt | null>(null);
+  const onPresetCreatedRef = useRef<(() => void) | undefined>(
+    options?.onPresetCreated
+  );
+  onPresetCreatedRef.current = options?.onPresetCreated;
   const inFlightRef = useRef<boolean>(false);
   const conversationVersionRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
@@ -75,7 +86,11 @@ export function useFocusCoach(): UseFocusCoachReturn {
   }, []);
 
   const applyCoachResponse = useCallback(
-    (response: AICoachResponse, requestVersion: number) => {
+    (
+      response: AICoachResponse,
+      requestVersion: number,
+      wasApprovedPreset = false
+    ) => {
       if (
         !isMountedRef.current ||
         requestVersion !== conversationVersionRef.current
@@ -87,14 +102,25 @@ export function useFocusCoach(): UseFocusCoachReturn {
       setThreadId(response.thread_id);
 
       if (response.status === "interrupted" && response.interrupt) {
+        pendingInterruptRef.current = response.interrupt;
         setPendingInterrupt(response.interrupt);
         return;
       }
 
+      pendingInterruptRef.current = null;
       setPendingInterrupt(null);
       const replyText = response.reply;
       if (replyText) {
         setMessages((prev) => [...prev, buildMessage("coach", replyText)]);
+      }
+
+      if (
+        wasApprovedPreset &&
+        replyText &&
+        !replyText.startsWith("Could not create preset:") &&
+        !replyText.startsWith("Preset creation cancelled")
+      ) {
+        onPresetCreatedRef.current?.();
       }
     },
     []
@@ -121,6 +147,7 @@ export function useFocusCoach(): UseFocusCoachReturn {
       inFlightRef.current = true;
       setIsLoading(true);
       setError(null);
+      pendingInterruptRef.current = null;
       setPendingInterrupt(null);
       setMessages((prev) => [...prev, buildMessage("user", trimmed)]);
 
@@ -185,6 +212,9 @@ export function useFocusCoach(): UseFocusCoachReturn {
       }
 
       const requestVersion = conversationVersionRef.current;
+      const wasApprovedPreset =
+        pendingInterruptRef.current?.type === "preset_approval" &&
+        value === true;
       inFlightRef.current = true;
       setIsLoading(true);
       setError(null);
@@ -195,7 +225,7 @@ export function useFocusCoach(): UseFocusCoachReturn {
           thread_id: activeThreadId,
           resume_value: normalizedValue,
         });
-        applyCoachResponse(response, requestVersion);
+        applyCoachResponse(response, requestVersion, wasApprovedPreset);
       } catch (err: unknown) {
         if (
           isMountedRef.current &&
@@ -218,6 +248,7 @@ export function useFocusCoach(): UseFocusCoachReturn {
   const resetConversation = useCallback(() => {
     conversationVersionRef.current += 1;
     threadIdRef.current = null;
+    pendingInterruptRef.current = null;
     inFlightRef.current = false;
     setMessages([]);
     setThreadId(null);

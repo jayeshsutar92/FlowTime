@@ -8,9 +8,13 @@ import CoachMessageList from "./CoachMessageList";
 
 export interface FocusCoachPanelProps {
   className?: string;
+  onPresetCreated?: () => void;
 }
 
-export default function FocusCoachPanel({ className }: FocusCoachPanelProps) {
+export default function FocusCoachPanel({
+  className,
+  onPresetCreated,
+}: FocusCoachPanelProps) {
   const {
     messages,
     pendingInterrupt,
@@ -19,7 +23,7 @@ export default function FocusCoachPanel({ className }: FocusCoachPanelProps) {
     sendMessage,
     resume,
     resetConversation,
-  } = useFocusCoach();
+  } = useFocusCoach({ onPresetCreated });
 
   const [isErrorDismissed, setIsErrorDismissed] = useState(false);
 
