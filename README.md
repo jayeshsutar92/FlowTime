@@ -1,7 +1,7 @@
 # FlowTime
 
-**Adaptive focus timer, weighted daily contribution tracker, and productivity analytics platform.**  
-Built with React 19, TypeScript, Tailwind CSS v4, Django REST Framework, PostgreSQL, Redis, and Docker.
+**Adaptive focus timer, weighted daily contribution tracker, productivity analytics, and stateful AI Focus Coach.**  
+Built with React 19, TypeScript, Tailwind CSS v4, Django REST Framework, LangGraph, LangChain, Groq, PostgreSQL, Redis, and Docker.
 
 ---
 
@@ -26,16 +26,25 @@ Core workflows were scoped around minimizing friction at session start while sup
 - **OTP Purpose Isolation & Session Revocation**: Split `OTPVerification` into `purpose="login"` (`POST /api/send-login-otp/`) and `purpose="reset"` (`POST /api/forgot-password/`), removed plaintext OTP JSON/log exposure, added a 5-attempt OTP lockout (`attempt_count`), and blacklisted active `OutstandingToken` records on password reset.
 - **Database Wipe Safeguards**: Added `wait_for_db.py`, `check_db_safety.py` (`EXPECT_EXISTING_DB=true` fast-fail on unexpected empty databases), and `scripts/backup_db.sh` / `restore_db.sh`.
 
-## 5. Iteration & Usability Loop
+## 5. AI Focus Coach
+Available on the protected `/coach` route, the Focus Coach lets users query their recent focus statistics, inspect saved custom presets, and create new Custom Timer presets conversationally without cluttering the Default 25/5/4 Timer.
+
+- **Sync Django + LangGraph Architecture**: Two synchronous DRF endpoints (`POST /api/ai/coach/` and `POST /api/ai/coach/resume/`, rate-limited at `15/min`) run `graph.invoke(...)` directly inside Django without blocking Gunicorn sync workers or migrating to ASGI.
+- **Conditional Routing & HITL (`interrupt()` / `resume`)**: A LangGraph `StateGraph` (`backend/backend/focusapp/ai/graph.py`) classifies intent cleanly; `ambiguity_gate` pauses with `interrupt()` when preset parameters (`name`, `work_duration`, `break_duration`, `total_sessions`) are missing, and `preset_approval_node` requires explicit user approval before saving.
+- **Deterministic ORM Tools & Guardrails**: Stats (`get_focus_stats`), preset listing (`list_user_presets`), and preset persistence (`create_custom_preset`) use strictly typed Pydantic validation and Django ORM queries—never LLM arithmetic or raw SQL—and explicitly reject `timer_type == "default"` to keep the 25/5/4 Default Timer immutable.
+- **PostgreSQL Checkpointing & Isolation**: Uses `langgraph-checkpoint-postgres` (`PostgresSaver`) initialized via `manage.py setup_ai_checkpoints` (and pruned via `manage.py prune_ai_checkpoints`), enforcing server-minted `user:{user_id}:{uuid}` threads and `verify_thread_ownership` on every call.
+- **Custom AI Provider / Model**: Set `GROQ_API_KEY` and `GROQ_MODEL` (defaults to `openai/gpt-oss-120b`) via environment variables, or swap the `ChatGroq` client returned by `get_focus_coach_llm()` in `backend/backend/focusapp/ai/graph.py` with any LangChain chat model supporting `.with_structured_output()`.
+
+## 6. Iteration & Usability Loop
 Early prototype usage surfaced edge cases—tabs drifting while backgrounded, accidental route exits mid-focus, malformed query/playlist inputs causing `500`s, and cross-timer state collisions—which drove wall-clock recovery, `useBlocker` prompts, strict DRF serializer validation across all analytics/music/queue views, and isolated `timer_type` state keys.
 
 ---
 
-## 6. Local Setup (Quick Start)
+## 7. Local Setup (Quick Start)
 
 **Docker Compose (Recommended)**
-1. Copy `backend/backend/.env.example` to `backend/backend/.env` and set local/Brevo values (`BREVO_API_KEY` optional in dev; falls back to console logs when unset).
-2. Start PostgreSQL, Redis, Django backend, and Nginx frontend:
+1. Copy `backend/backend/.env.example` to `backend/backend/.env` and set local, Brevo (`BREVO_API_KEY` optional in dev), and Groq (`GROQ_API_KEY`) values.
+2. Start PostgreSQL, Redis, Django backend, and Nginx frontend (`setup_ai_checkpoints` initializes the AI checkpoint tables when needed):
    ```bash
    docker compose up --build
    ```
