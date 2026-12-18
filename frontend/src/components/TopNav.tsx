@@ -1,27 +1,20 @@
 import { Link, useLocation } from "react-router-dom";
 import { cn } from "../lib/utils";
 import { useAuth } from "../contexts/AuthContext";
-import { LogOut, Shield, Sun, Moon } from "lucide-react";
+import { Sun, Moon } from "lucide-react";
 import { useTheme } from "../contexts/ThemeContext";
 
 export default function TopNav() {
   const location = useLocation();
-  const { isAuthenticated, isAdmin, logout } = useAuth();
+  const { isAuthenticated } = useAuth();
   const { theme, toggleTheme } = useTheme();
 
   const links = [
     { name: "Timer", path: "/timer" },
     { name: "Dashboard", path: "/dashboard" },
     { name: "Contributions", path: "/contributions" },
-    { name: "Presets", path: "/presets" },
-    { name: "Focus Ambience", path: "/music" },
     { name: "AI Coach", path: "/coach" },
-    ...(isAdmin ? [{ name: "Admin", path: "/admin" }] : []),
   ];
-
-  const handleLogout = () => {
-    logout();
-  };
 
   return (
     <header className="fixed top-0 w-full z-50 bg-background/40 backdrop-blur-xl border-b border-outline shadow-sm">
@@ -58,23 +51,7 @@ export default function TopNav() {
             {theme === "light" ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />}
           </button>
 
-          {isAuthenticated ? (
-            <div className="flex items-center gap-4">
-              <button
-                onClick={handleLogout}
-                className="flex items-center gap-2 text-on-surface-variant hover:text-on-surface transition-colors text-sm font-medium"
-              >
-                <LogOut className="w-4 h-4" />
-                Logout
-              </button>
-              <Link
-                to="/timer"
-                className="bg-primary hover:bg-blue-500 text-white px-6 py-2 rounded-full font-semibold text-sm hover:scale-[0.98] transition-transform shadow-lg shadow-blue-500/20"
-              >
-                Start Session
-              </Link>
-            </div>
-          ) : (
+          {!isAuthenticated && (
             <Link
               to="/auth"
               className="bg-primary hover:bg-blue-500 text-white px-6 py-2 rounded-full font-semibold text-sm hover:scale-[0.98] transition-transform shadow-lg shadow-blue-500/20"

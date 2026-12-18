@@ -18,6 +18,7 @@ import Music from "./pages/Music";
 import FocusCoach from "./pages/FocusCoach";
 import Admin from "./pages/Admin";
 import TopNav from "./components/TopNav";
+import LeftSidebarDrawer from "./components/LeftSidebarDrawer";
 import RouteErrorBoundary from "./components/RouteErrorBoundary";
 
 import { MusicProvider } from "./contexts/MusicContext";
@@ -53,6 +54,7 @@ const RootRoutes = () => {
               
               <div className="relative z-10 flex flex-col min-h-screen">
                 <TopNav />
+                <LeftSidebarDrawer />
                 <RouteErrorBoundary>
                   <Routes>
                     <Route path="/timer" element={<TimerSelection />} />
