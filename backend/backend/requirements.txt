@@ -8,3 +8,9 @@ python-dotenv
 django-cors-headers
 djangorestframework-simplejwt
 django-redis
+langchain-core
+langgraph
+langgraph-checkpoint-postgres
+psycopg[binary]
+psycopg-pool
+langchain-groq
