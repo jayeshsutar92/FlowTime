@@ -14,6 +14,7 @@ import CustomTimer from "./pages/CustomTimer";
 import Dashboard from "./pages/Dashboard";
 import Contributions from "./pages/Contributions";
 import Presets from "./pages/Presets";
+import Planner from "./pages/Planner";
 import Music from "./pages/Music";
 import FocusCoach from "./pages/FocusCoach";
 import Admin from "./pages/Admin";
@@ -63,6 +64,7 @@ const RootRoutes = () => {
                     <Route path="/dashboard" element={<Dashboard />} />
                     <Route path="/contributions" element={<Contributions key={`contributions-${location.key}`} />} />
                     <Route path="/presets" element={<Presets />} />
+                    <Route path="/planner" element={<Planner />} />
                     <Route path="/music" element={<Music />} />
                     <Route path="/coach" element={<FocusCoach />} />
                     <Route path="/admin" element={<AdminRoute><Admin /></AdminRoute>} />

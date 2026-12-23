@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from "react";
+import { Link } from "react-router-dom";
 import {
   getDailyContributions,
   getContributionHeatmap,
@@ -334,9 +335,15 @@ export default function Contributions() {
         <h1 className="font-headline-lg text-headline-lg md:text-display-xl md:font-display-xl text-on-surface text-center mb-2 tracking-tight">
           Daily Contributions
         </h1>
-        <p className="text-on-surface-variant text-center max-w-2xl mx-auto mb-6">
+        <p className="text-on-surface-variant text-center max-w-2xl mx-auto mb-3">
           Track your meaningful work independent of focus timers.
         </p>
+        <Link
+          to="/planner"
+          className="inline-flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-4 py-1.5 text-xs font-medium text-primary hover:bg-primary/20 transition-colors"
+        >
+          Plan Upcoming Focus Sessions →
+        </Link>
       </header>
 
       {/* Analytics Cards */}

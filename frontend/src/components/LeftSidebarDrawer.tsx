@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import {
   BarChart2,
   CalendarCheck2,
+  CalendarDays,
   LogOut,
   Music,
   PanelLeftClose,
@@ -102,6 +103,7 @@ export default function LeftSidebarDrawer() {
         : "Signed in";
 
   const secondaryLinks = [
+    { name: "Planner", path: "/planner", icon: CalendarDays },
     { name: "Focus Ambience", path: "/music", icon: Music },
     { name: "Presets", path: "/presets", icon: Sliders },
     ...(isAdmin ? [{ name: "Admin", path: "/admin", icon: Shield }] : []),

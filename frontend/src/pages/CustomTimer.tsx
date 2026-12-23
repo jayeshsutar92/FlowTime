@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { useBlocker } from "react-router-dom";
+import { useBlocker, useLocation } from "react-router-dom";
 import api from "../services/api";
 import { useAuth } from "../contexts/AuthContext";
 import { playWorkCompleteSound, playBreakCompleteSound } from "../lib/sounds";
@@ -16,8 +16,45 @@ type Preset = {
 
 type SessionState = "idle" | "work" | "break";
 
+interface PlannedSessionLaunchState {
+  planId: number;
+  title: string;
+  work_duration: number;
+  break_duration: number;
+  total_sessions: number;
+}
+
+function extractPlannedSession(state: unknown): PlannedSessionLaunchState | null {
+  if (!state || typeof state !== "object" || !("plannedSession" in state)) {
+    return null;
+  }
+  const candidate = (state as { plannedSession?: unknown }).plannedSession;
+  if (!candidate || typeof candidate !== "object") {
+    return null;
+  }
+  const record = candidate as Record<string, unknown>;
+  if (
+    typeof record.planId === "number" &&
+    typeof record.title === "string" &&
+    typeof record.work_duration === "number" &&
+    typeof record.break_duration === "number" &&
+    typeof record.total_sessions === "number"
+  ) {
+    return {
+      planId: record.planId,
+      title: record.title,
+      work_duration: record.work_duration,
+      break_duration: record.break_duration,
+      total_sessions: record.total_sessions,
+    };
+  }
+  return null;
+}
+
 export default function CustomTimer() {
   const { userId } = useAuth();
+  const location = useLocation();
+  const appliedPlanIdRef = useRef<number | null>(null);
   const userPrefix = userId ? `flowtime_${userId}_` : "flowtime_";
   const BREAK_STORAGE_KEY = `${userPrefix}custom_break_state`;
   const ACTIVE_TIMER_TYPE_KEY = `${userPrefix}active_timer_type`;
@@ -91,6 +128,39 @@ export default function CustomTimer() {
       setBaseLongBreak(Number(savedLong));
     }
   }, [userId]);
+
+  useEffect(() => {
+    const planned = extractPlannedSession(location.state);
+    if (
+      !planned ||
+      !userId ||
+      sessionState !== "idle" ||
+      isActive ||
+      appliedPlanIdRef.current === planned.planId
+    ) {
+      return;
+    }
+
+    appliedPlanIdRef.current = planned.planId;
+    setWorkDuration(planned.work_duration);
+    setBaseWorkDuration(planned.work_duration);
+    setBreakDuration(planned.break_duration);
+    setBaseBreakDuration(planned.break_duration);
+    setTotalSessions(planned.total_sessions);
+    setBaseTotalSessions(planned.total_sessions);
+    setTimeLeft(planned.work_duration * 60);
+    localStorage.setItem(WORK_DURATION_KEY, String(planned.work_duration));
+    localStorage.setItem(BREAK_DURATION_KEY, String(planned.break_duration));
+    localStorage.setItem(TOTAL_SESSIONS_KEY, String(planned.total_sessions));
+  }, [
+    location.state,
+    userId,
+    sessionState,
+    isActive,
+    WORK_DURATION_KEY,
+    BREAK_DURATION_KEY,
+    TOTAL_SESSIONS_KEY,
+  ]);
 
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>

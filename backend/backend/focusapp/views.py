@@ -27,7 +27,7 @@ from langgraph.types import Command
 
 from .ai.checkpointer import mint_thread_id, verify_thread_ownership
 from .ai.graph import get_focus_coach_graph
-from .models import MusicTrack, OTPVerification, Preset, Session, Playlist, PlaylistTrack, FavoriteTrack, DailyContribution
+from .models import MusicTrack, OTPVerification, Preset, Session, Playlist, PlaylistTrack, FavoriteTrack, DailyContribution, PlannedSession
 from .serializers import (
     AICoachRequestSerializer,
     AICoachResumeSerializer,
@@ -39,6 +39,8 @@ from .serializers import (
     ForgotPasswordSerializer,
     LoginSerializer,
     MonthlyContributionQuerySerializer,
+    PlannedSessionQuerySerializer,
+    PlannedSessionSerializer,
     PlaybackStateUpdateSerializer,
     PlaylistWriteSerializer,
     PresetCreateSerializer,
@@ -2320,4 +2322,133 @@ class AICoachResumeView(_BaseAICoachAPIView):
             thread_id=thread_id,
             graph_input=Command(resume=serializer.validated_data["resume_value"]),
         )
+
+
+# -----------------------------------------------------------------------------
+# Future-Day Session Planning
+# -----------------------------------------------------------------------------
+
+def get_user_plans_cache_version(user):
+    try:
+        return cache.get_or_set(f"user_plans_cache_version:{user.id}", 1)
+    except Exception as e:
+        logger.warning("Failed to get plans cache version for user %s: %s", user.id, e)
+        return None
+
+
+def invalidate_user_plans_cache(user):
+    key = f"user_plans_cache_version:{user.id}"
+    try:
+        cache.get_or_set(key, 1)
+        cache.incr(key)
+    except Exception as e:
+        logger.warning("Failed to invalidate plans cache for user %s: %s", user.id, e)
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def plans_collection(request):
+    user = request.user
+    if request.method == "GET":
+        query_serializer = PlannedSessionQuerySerializer(data=request.query_params)
+        if not query_serializer.is_valid():
+            return error_response(
+                "Invalid date query parameters.",
+                status.HTTP_400_BAD_REQUEST,
+                query_serializer.errors,
+            )
+
+        target_date = query_serializer.validated_data.get("date")
+        start_date = query_serializer.validated_data.get("start_date")
+        end_date = query_serializer.validated_data.get("end_date")
+
+        version = get_user_plans_cache_version(user)
+        cache_key = None
+        if version is not None:
+            cache_key = f"plans:{user.id}:{target_date}:{start_date}:{end_date}:v{version}"
+            try:
+                cached_data = cache.get(cache_key)
+                if cached_data is not None:
+                    return success_response("Planned sessions fetched", cached_data)
+            except Exception as e:
+                logger.warning("Failed to read plans cache: %s", e)
+
+        plans = PlannedSession.objects.filter(user=user).select_related("preset")
+        if target_date is not None:
+            plans = plans.filter(planned_date=target_date)
+        if start_date is not None:
+            plans = plans.filter(planned_date__gte=start_date)
+        if end_date is not None:
+            plans = plans.filter(planned_date__lte=end_date)
+
+        serializer = PlannedSessionSerializer(
+            plans,
+            many=True,
+            context={"request": request},
+        )
+        response_data = serializer.data
+        if cache_key is not None:
+            try:
+                cache.set(cache_key, response_data, timeout=300)
+            except Exception as e:
+                logger.warning("Failed to write plans cache: %s", e)
+
+        return success_response("Planned sessions fetched", response_data)
+
+    serializer = PlannedSessionSerializer(
+        data=request.data,
+        context={"request": request},
+    )
+    if not serializer.is_valid():
+        return error_response(
+            "Invalid planned session payload.",
+            status.HTTP_400_BAD_REQUEST,
+            serializer.errors,
+        )
+
+    serializer.save(user=user)
+    invalidate_user_plans_cache(user)
+    invalidate_user_stats_cache(user)
+    return success_response(
+        "Planned session created",
+        serializer.data,
+        status.HTTP_201_CREATED,
+    )
+
+
+@api_view(["GET", "PATCH", "DELETE"])
+@permission_classes([IsAuthenticated])
+def plan_detail(request, pk):
+    try:
+        plan = PlannedSession.objects.get(pk=pk, user=request.user)
+    except PlannedSession.DoesNotExist:
+        return error_response("Planned session not found.", status.HTTP_404_NOT_FOUND)
+
+    if request.method == "GET":
+        serializer = PlannedSessionSerializer(plan, context={"request": request})
+        return success_response("Planned session fetched", serializer.data)
+
+    if request.method == "PATCH":
+        serializer = PlannedSessionSerializer(
+            plan,
+            data=request.data,
+            partial=True,
+            context={"request": request},
+        )
+        if not serializer.is_valid():
+            return error_response(
+                "Invalid planned session update.",
+                status.HTTP_400_BAD_REQUEST,
+                serializer.errors,
+            )
+        serializer.save()
+        invalidate_user_plans_cache(request.user)
+        invalidate_user_stats_cache(request.user)
+        return success_response("Planned session updated", serializer.data)
+
+    plan.delete()
+    invalidate_user_plans_cache(request.user)
+    invalidate_user_stats_cache(request.user)
+    return success_response("Planned session deleted", None)
+
 
