@@ -27,7 +27,7 @@ from langgraph.types import Command
 
 from .ai.checkpointer import mint_thread_id, verify_thread_ownership
 from .ai.graph import get_focus_coach_graph
-from .models import MusicTrack, OTPVerification, Preset, Session, Playlist, PlaylistTrack, FavoriteTrack, DailyContribution, PlannedSession
+from .models import MusicTrack, OTPVerification, Preset, Session, Playlist, PlaylistTrack, FavoriteTrack, DailyContribution
 from .serializers import (
     AICoachRequestSerializer,
     AICoachResumeSerializer,
@@ -39,8 +39,6 @@ from .serializers import (
     ForgotPasswordSerializer,
     LoginSerializer,
     MonthlyContributionQuerySerializer,
-    PlannedSessionQuerySerializer,
-    PlannedSessionSerializer,
     PlaybackStateUpdateSerializer,
     PlaylistWriteSerializer,
     PresetCreateSerializer,
@@ -1965,7 +1963,14 @@ def contribution_detail(request, pk):
         serializer = DailyContributionSerializer(contribution)
         return success_response("Contribution fetched", serializer.data)
 
-    elif request.method in ["PUT", "PATCH"]:
+    today = timezone.localdate()
+    if contribution.scheduled_date < today:
+        return error_response(
+            "Past contributions are read-only and cannot be modified or deleted.",
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+    if request.method in ["PUT", "PATCH"]:
         partial = request.method == "PATCH"
         serializer = DailyContributionSerializer(contribution, data=request.data, partial=partial)
         if serializer.is_valid():
@@ -1989,6 +1994,18 @@ def mark_contribution_complete(request, pk):
     except DailyContribution.DoesNotExist:
         return error_response("Contribution not found", status.HTTP_404_NOT_FOUND)
 
+    today = timezone.localdate()
+    if contribution.scheduled_date < today:
+        return error_response(
+            "Past contributions are read-only and cannot be modified.",
+            status.HTTP_400_BAD_REQUEST,
+        )
+    if contribution.scheduled_date > today:
+        return error_response(
+            "Future-dated tasks cannot be marked as completed.",
+            status.HTTP_400_BAD_REQUEST,
+        )
+
     contribution.mark_completed()
     invalidate_user_contrib_cache(user)
     serializer = DailyContributionSerializer(contribution)
@@ -2003,6 +2020,18 @@ def mark_contribution_uncomplete(request, pk):
         contribution = DailyContribution.objects.get(pk=pk, user=user)
     except DailyContribution.DoesNotExist:
         return error_response("Contribution not found", status.HTTP_404_NOT_FOUND)
+
+    today = timezone.localdate()
+    if contribution.scheduled_date < today:
+        return error_response(
+            "Past contributions are read-only and cannot be modified.",
+            status.HTTP_400_BAD_REQUEST,
+        )
+    if contribution.scheduled_date > today:
+        return error_response(
+            "Future-dated tasks cannot be marked as completed.",
+            status.HTTP_400_BAD_REQUEST,
+        )
 
     contribution.mark_uncompleted()
     invalidate_user_contrib_cache(user)
@@ -2067,7 +2096,29 @@ def get_monthly_contributions(request):
         scheduled_date__month=month
     )
     serializer = DailyContributionSerializer(contributions, many=True)
-    return success_response("Monthly contributions fetched", serializer.data)
+
+    future_counts = (
+        contributions.filter(scheduled_date__gt=now)
+        .values("scheduled_date")
+        .annotate(planned_count=Count("id"))
+        .order_by("scheduled_date")
+    )
+    future_days = {
+        row["scheduled_date"].strftime("%Y-%m-%d"): {
+            "planned_count": row["planned_count"],
+            "has_planned_tasks": row["planned_count"] > 0,
+        }
+        for row in future_counts
+    }
+    total_planned_count = sum(item["planned_count"] for item in future_days.values())
+
+    return success_response(
+        "Monthly contributions fetched",
+        serializer.data,
+        future_days=future_days,
+        planned_count=total_planned_count,
+        has_planned_tasks=total_planned_count > 0,
+    )
 
 
 @api_view(["GET"])
@@ -2110,15 +2161,17 @@ def get_contribution_heatmap(request):
 
 
 def calculate_contribution_streaks(user):
+    today = timezone.localdate()
     contributions = DailyContribution.objects.filter(
-        user=user, completed=True
+        user=user,
+        completed=True,
+        scheduled_date__lte=today,
     ).values_list("scheduled_date", flat=True).distinct().order_by("-scheduled_date")
 
     if not contributions:
         return {"current_streak": 0, "longest_streak": 0}
 
     dates = list(contributions)
-    today = timezone.localdate()
     yesterday = today - timedelta(days=1)
 
     current_streak = 0
@@ -2152,7 +2205,12 @@ def calculate_contribution_streaks(user):
 
 
 def calculate_best_weekday(user):
-    contributions = DailyContribution.objects.filter(user=user, completed=True).values_list("scheduled_date", flat=True)
+    today = timezone.localdate()
+    contributions = DailyContribution.objects.filter(
+        user=user,
+        completed=True,
+        scheduled_date__lte=today,
+    ).values_list("scheduled_date", flat=True)
     if not contributions:
         return None
     counts = {}
@@ -2174,8 +2232,13 @@ def get_contribution_analytics(request):
     if cached_data is not None:
         return success_response("Analytics fetched (cached)", cached_data)
 
-    total_contributions = DailyContribution.objects.filter(user=user).count()
-    completed_contributions = DailyContribution.objects.filter(user=user, completed=True)
+    today = timezone.localdate()
+    eligible_contributions = DailyContribution.objects.filter(
+        user=user,
+        scheduled_date__lte=today,
+    )
+    total_contributions = eligible_contributions.count()
+    completed_contributions = eligible_contributions.filter(completed=True)
     completed_count = completed_contributions.count()
     
     completion_rate = round((completed_count / total_contributions * 100), 2) if total_contributions > 0 else 0
@@ -2322,133 +2385,5 @@ class AICoachResumeView(_BaseAICoachAPIView):
             thread_id=thread_id,
             graph_input=Command(resume=serializer.validated_data["resume_value"]),
         )
-
-
-# -----------------------------------------------------------------------------
-# Future-Day Session Planning
-# -----------------------------------------------------------------------------
-
-def get_user_plans_cache_version(user):
-    try:
-        return cache.get_or_set(f"user_plans_cache_version:{user.id}", 1)
-    except Exception as e:
-        logger.warning("Failed to get plans cache version for user %s: %s", user.id, e)
-        return None
-
-
-def invalidate_user_plans_cache(user):
-    key = f"user_plans_cache_version:{user.id}"
-    try:
-        cache.get_or_set(key, 1)
-        cache.incr(key)
-    except Exception as e:
-        logger.warning("Failed to invalidate plans cache for user %s: %s", user.id, e)
-
-
-@api_view(["GET", "POST"])
-@permission_classes([IsAuthenticated])
-def plans_collection(request):
-    user = request.user
-    if request.method == "GET":
-        query_serializer = PlannedSessionQuerySerializer(data=request.query_params)
-        if not query_serializer.is_valid():
-            return error_response(
-                "Invalid date query parameters.",
-                status.HTTP_400_BAD_REQUEST,
-                query_serializer.errors,
-            )
-
-        target_date = query_serializer.validated_data.get("date")
-        start_date = query_serializer.validated_data.get("start_date")
-        end_date = query_serializer.validated_data.get("end_date")
-
-        version = get_user_plans_cache_version(user)
-        cache_key = None
-        if version is not None:
-            cache_key = f"plans:{user.id}:{target_date}:{start_date}:{end_date}:v{version}"
-            try:
-                cached_data = cache.get(cache_key)
-                if cached_data is not None:
-                    return success_response("Planned sessions fetched", cached_data)
-            except Exception as e:
-                logger.warning("Failed to read plans cache: %s", e)
-
-        plans = PlannedSession.objects.filter(user=user).select_related("preset")
-        if target_date is not None:
-            plans = plans.filter(planned_date=target_date)
-        if start_date is not None:
-            plans = plans.filter(planned_date__gte=start_date)
-        if end_date is not None:
-            plans = plans.filter(planned_date__lte=end_date)
-
-        serializer = PlannedSessionSerializer(
-            plans,
-            many=True,
-            context={"request": request},
-        )
-        response_data = serializer.data
-        if cache_key is not None:
-            try:
-                cache.set(cache_key, response_data, timeout=300)
-            except Exception as e:
-                logger.warning("Failed to write plans cache: %s", e)
-
-        return success_response("Planned sessions fetched", response_data)
-
-    serializer = PlannedSessionSerializer(
-        data=request.data,
-        context={"request": request},
-    )
-    if not serializer.is_valid():
-        return error_response(
-            "Invalid planned session payload.",
-            status.HTTP_400_BAD_REQUEST,
-            serializer.errors,
-        )
-
-    serializer.save(user=user)
-    invalidate_user_plans_cache(user)
-    invalidate_user_stats_cache(user)
-    return success_response(
-        "Planned session created",
-        serializer.data,
-        status.HTTP_201_CREATED,
-    )
-
-
-@api_view(["GET", "PATCH", "DELETE"])
-@permission_classes([IsAuthenticated])
-def plan_detail(request, pk):
-    try:
-        plan = PlannedSession.objects.get(pk=pk, user=request.user)
-    except PlannedSession.DoesNotExist:
-        return error_response("Planned session not found.", status.HTTP_404_NOT_FOUND)
-
-    if request.method == "GET":
-        serializer = PlannedSessionSerializer(plan, context={"request": request})
-        return success_response("Planned session fetched", serializer.data)
-
-    if request.method == "PATCH":
-        serializer = PlannedSessionSerializer(
-            plan,
-            data=request.data,
-            partial=True,
-            context={"request": request},
-        )
-        if not serializer.is_valid():
-            return error_response(
-                "Invalid planned session update.",
-                status.HTTP_400_BAD_REQUEST,
-                serializer.errors,
-            )
-        serializer.save()
-        invalidate_user_plans_cache(request.user)
-        invalidate_user_stats_cache(request.user)
-        return success_response("Planned session updated", serializer.data)
-
-    plan.delete()
-    invalidate_user_plans_cache(request.user)
-    invalidate_user_stats_cache(request.user)
-    return success_response("Planned session deleted", None)
 
 

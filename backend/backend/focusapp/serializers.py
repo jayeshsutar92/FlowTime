@@ -1,5 +1,3 @@
-from datetime import timedelta
-
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -8,7 +6,7 @@ from django.utils import timezone
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
-from .models import MusicTrack, Preset, Session, Playlist, PlaylistTrack, FavoriteTrack, DailyContribution, PlannedSession
+from .models import MusicTrack, Preset, Session, Playlist, PlaylistTrack, FavoriteTrack, DailyContribution
 
 
 class FlowTimeTokenObtainPairSerializer(TokenObtainPairSerializer):
@@ -329,6 +327,13 @@ class AdminUserSerializer(serializers.Serializer):
 
 class DailyContributionSerializer(serializers.ModelSerializer):
     points = serializers.ReadOnlyField()
+    title = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=255,
+    )
+    scheduled_date = serializers.DateField(required=False)
 
     class Meta:
         model = DailyContribution
@@ -352,6 +357,46 @@ class DailyContributionSerializer(serializers.ModelSerializer):
             "updated_at",
             "points",
         ]
+
+    def validate_scheduled_date(self, value):
+        today = timezone.localdate()
+        if self.instance is not None and self.instance.scheduled_date < today:
+            raise serializers.ValidationError(
+                "Past contributions are read-only and cannot be modified."
+            )
+        if value < today:
+            raise serializers.ValidationError(
+                "Past dates are read-only; tasks cannot be scheduled in the past."
+            )
+        return value
+
+    def validate(self, attrs):
+        today = timezone.localdate()
+        if self.instance is not None and self.instance.scheduled_date < today:
+            raise serializers.ValidationError(
+                "Past contributions are read-only and cannot be modified."
+            )
+
+        if self.instance is None and "scheduled_date" not in attrs:
+            attrs["scheduled_date"] = today
+
+        target_date = attrs.get(
+            "scheduled_date",
+            self.instance.scheduled_date if self.instance is not None else today,
+        )
+
+        if isinstance(self.initial_data, dict):
+            raw_completed = self.initial_data.get("completed")
+            raw_is_completed = self.initial_data.get("is_completed")
+            wants_complete = raw_completed in (True, "true", "True", 1, "1") or (
+                raw_is_completed in (True, "true", "True", 1, "1")
+            )
+            if wants_complete and target_date > today:
+                raise serializers.ValidationError(
+                    {"completed": "Future-dated tasks cannot be marked as completed."}
+                )
+
+        return attrs
 
 
 class _StrictExtraFieldsSerializer(serializers.Serializer):
@@ -413,111 +458,6 @@ class AICoachResumeSerializer(_StrictExtraFieldsSerializer):
         raise serializers.ValidationError(
             "resume_value must be a non-empty string, boolean, or JSON object."
         )
-
-
-class PlannedSessionQuerySerializer(serializers.Serializer):
-    date = serializers.DateField(required=False)
-    start_date = serializers.DateField(required=False)
-    end_date = serializers.DateField(required=False)
-
-    def validate(self, attrs):
-        start_date = attrs.get("start_date")
-        end_date = attrs.get("end_date")
-        if start_date and end_date and start_date > end_date:
-            raise serializers.ValidationError(
-                {"end_date": "end_date must be on or after start_date."}
-            )
-        return attrs
-
-
-class PlannedSessionSerializer(_StrictExtraFieldsSerializer, serializers.ModelSerializer):
-    title = serializers.CharField(
-        required=True,
-        allow_blank=False,
-        trim_whitespace=True,
-        max_length=150,
-    )
-    work_duration = serializers.IntegerField(min_value=1, max_value=240)
-    break_duration = serializers.IntegerField(min_value=1, max_value=120)
-    total_sessions = serializers.IntegerField(min_value=1, max_value=20, default=4)
-    timer_type = serializers.CharField(
-        required=False,
-        default="custom",
-        trim_whitespace=True,
-        max_length=20,
-    )
-    notes = serializers.CharField(
-        required=False,
-        allow_blank=True,
-        default="",
-        max_length=1000,
-    )
-    status = serializers.ChoiceField(
-        choices=[
-            PlannedSession.STATUS_PLANNED,
-            PlannedSession.STATUS_COMPLETED,
-            PlannedSession.STATUS_SKIPPED,
-        ],
-        required=False,
-        default=PlannedSession.STATUS_PLANNED,
-    )
-    preset = serializers.PrimaryKeyRelatedField(
-        queryset=Preset.objects.all(),
-        required=False,
-        allow_null=True,
-    )
-
-    class Meta:
-        model = PlannedSession
-        fields = [
-            "id",
-            "planned_date",
-            "title",
-            "work_duration",
-            "break_duration",
-            "total_sessions",
-            "timer_type",
-            "notes",
-            "status",
-            "preset",
-            "created_at",
-            "updated_at",
-        ]
-        read_only_fields = ["id", "created_at", "updated_at"]
-
-    def validate_timer_type(self, value):
-        normalized = value.strip().lower()
-        if normalized == "default":
-            raise serializers.ValidationError(
-                "Cannot schedule or modify the fixed 25/5/4 Default Timer; "
-                "only 'custom' timer plans are allowed."
-            )
-        if normalized != "custom":
-            raise serializers.ValidationError("timer_type must be 'custom'.")
-        return normalized
-
-    def validate_preset(self, value):
-        if value is None:
-            return None
-        request = self.context.get("request")
-        if request is None or not request.user or not request.user.is_authenticated:
-            raise serializers.ValidationError("Authentication required.")
-        if value.user_id != request.user.id:
-            raise serializers.ValidationError("Selected preset does not exist.")
-        return value
-
-    def validate_planned_date(self, value):
-        # Allow 1-day tolerance around UTC midnight for clients in +/-12h timezones,
-        # while still rejecting clearly past dates. On partial updates that keep the
-        # existing date unchanged, allow updating status/notes.
-        if self.instance is not None and value == self.instance.planned_date:
-            return value
-        earliest_allowed = timezone.localdate() - timedelta(days=1)
-        if value < earliest_allowed:
-            raise serializers.ValidationError(
-                "planned_date cannot be in the past."
-            )
-        return value
 
 
 

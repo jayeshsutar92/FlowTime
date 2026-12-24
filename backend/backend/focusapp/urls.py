@@ -55,9 +55,6 @@ urlpatterns = [
     path('contributions/monthly/', views.get_monthly_contributions),
     path('contributions/heatmap/', views.get_contribution_heatmap),
     path('contributions/analytics/', views.get_contribution_analytics),
-    # Future-Day Planning
-    path('plans/', views.plans_collection),
-    path('plans/<int:pk>/', views.plan_detail),
     # Admin management
     path('admin/users/', views.admin_list_users),
     path('admin/users/count/', views.admin_user_count),
