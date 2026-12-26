@@ -98,8 +98,10 @@ export function useFocusCoach(
         return;
       }
 
-      threadIdRef.current = response.thread_id;
-      setThreadId(response.thread_id);
+      if (response.thread_id) {
+        threadIdRef.current = response.thread_id;
+        setThreadId(response.thread_id);
+      }
 
       if (response.status === "interrupted" && response.interrupt) {
         pendingInterruptRef.current = response.interrupt;

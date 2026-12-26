@@ -5,9 +5,10 @@ import type { FocusCoachMessage } from "../../hooks/useFocusCoach";
 import { cn } from "../../lib/utils";
 
 const STARTER_PROMPTS = [
+  "What upcoming tasks do I have?",
+  "What did I complete this week?",
   "How were my focus stats over the last 7 days?",
   "List my saved presets",
-  "Create a custom study preset",
 ] as const;
 
 export interface CoachMessageListProps {
@@ -25,6 +26,20 @@ function formatMessageTime(isoTimestamp: string): string {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function renderInlineText(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-on-surface">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
 function CoachFormattedText({ text }: { text: string }) {
   const lines = text.split(/\r?\n/);
 
@@ -36,18 +51,47 @@ function CoachFormattedText({ text }: { text: string }) {
           return <div key={index} className="h-1.5" aria-hidden="true" />;
         }
 
-        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+        const headingMatch = trimmed.match(/^#{1,3}\s+(.+)$/);
+        if (headingMatch) {
+          return (
+            <p key={index} className="font-semibold text-on-surface pt-1">
+              {renderInlineText(headingMatch[1])}
+            </p>
+          );
+        }
+
+        if (
+          trimmed.startsWith("- ") ||
+          trimmed.startsWith("* ") ||
+          trimmed.startsWith("• ")
+        ) {
           return (
             <div key={index} className="flex items-start gap-2 pl-1">
               <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
-              <span>{trimmed.slice(2)}</span>
+              <span className="whitespace-pre-wrap">
+                {renderInlineText(trimmed.slice(2))}
+              </span>
+            </div>
+          );
+        }
+
+        const numberedMatch = trimmed.match(/^(\d+\.)\s+(.+)$/);
+        if (numberedMatch) {
+          return (
+            <div key={index} className="flex items-start gap-2 pl-1">
+              <span className="font-label-sm text-xs font-semibold text-primary mt-0.5 shrink-0">
+                {numberedMatch[1]}
+              </span>
+              <span className="whitespace-pre-wrap">
+                {renderInlineText(numberedMatch[2])}
+              </span>
             </div>
           );
         }
 
         return (
           <p key={index} className="whitespace-pre-wrap">
-            {line}
+            {renderInlineText(line)}
           </p>
         );
       })}
@@ -77,8 +121,8 @@ export default function CoachMessageList({
           Ask your Focus Coach
         </h3>
         <p className="max-w-md text-sm text-on-surface-variant mb-6">
-          Review your verified focus stats, inspect saved custom presets, or design
-          a new Custom Timer preset with step-by-step confirmation.
+          Check upcoming and completed tasks, review focus stats, or design a
+          new Custom Timer preset with step-by-step confirmation.
         </p>
 
         <div className="flex flex-wrap items-center justify-center gap-2.5 max-w-xl">
