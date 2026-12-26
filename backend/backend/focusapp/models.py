@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
+from pgvector.django import VectorField
 
 
 class Session(models.Model):
@@ -252,4 +253,37 @@ class DailyContribution(models.Model):
 
     def __str__(self):
         return f"{self.user.username} - {self.title} on {self.scheduled_date}"
+
+
+class TaskEmbedding(models.Model):
+    EMBEDDING_DIMENSIONS = 768
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="task_embeddings",
+    )
+    contribution = models.OneToOneField(
+        DailyContribution,
+        on_delete=models.CASCADE,
+        related_name="embedding",
+    )
+    embedding = VectorField(dimensions=EMBEDDING_DIMENSIONS)
+    content_text = models.TextField()
+    embedding_model = models.CharField(
+        max_length=100,
+        default="gemini-embedding-001",
+    )
+    embedding_dim = models.PositiveIntegerField(default=EMBEDDING_DIMENSIONS)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at", "-id"]
+        indexes = [
+            models.Index(fields=["user"], name="focusapp_te_user_id_idx"),
+        ]
+
+    def __str__(self):
+        return f"TaskEmbedding({self.user_id}:{self.contribution_id})"
+
 

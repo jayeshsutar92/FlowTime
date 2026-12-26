@@ -2,7 +2,7 @@ name: flowtime
 
 services:
   db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     pull_policy: if_not_present
     environment:
       POSTGRES_DB: flowtime
