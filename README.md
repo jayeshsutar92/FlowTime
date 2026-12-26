@@ -1,7 +1,7 @@
 # FlowTime
 
 **Adaptive focus timer, weighted daily contribution tracker, productivity analytics, and stateful AI Focus Coach.**  
-Built with React 19, TypeScript, Tailwind CSS v4, Django REST Framework, LangGraph, LangChain, Groq, PostgreSQL, Redis, and Docker.
+Built with React 19, TypeScript, Tailwind CSS v4, Django REST Framework, LangGraph, LangChain, Groq, Gemini Embeddings, PostgreSQL (`pgvector`), Redis, and Docker.
 
 ---
 
@@ -27,13 +27,15 @@ Core workflows were scoped around minimizing friction at session start while sup
 - **Database Wipe Safeguards**: Added `wait_for_db.py`, `check_db_safety.py` (`EXPECT_EXISTING_DB=true` fast-fail on unexpected empty databases), and `scripts/backup_db.sh` / `restore_db.sh`.
 
 ## 5. AI Focus Coach
-Available on the protected `/coach` route, the Focus Coach lets users query their recent focus statistics, inspect saved custom presets, and create new Custom Timer presets conversationally without cluttering the Default 25/5/4 Timer.
+Available on the protected `/coach` route, the Focus Coach lets users query their recent focus statistics, look up saved tasks, inspect saved custom presets, and create new Custom Timer presets conversationally without cluttering the Default 25/5/4 Timer.
 
+- **Natural Greetings & Courtesies**: Classifies casual and professional English greetings, thanks, and farewells (`greeting_or_courtesy` → `courtesy_node`) to respond warmly without triggering unnecessary database or RAG queries.
+- **Saved Tasks Awareness (RAG)**: Looks for saved tasks—both upcoming future-day tasks (`get_upcoming_tasks`) and past completed tasks (`get_completed_tasks`)—using deterministic Django ORM queries combined with `pgvector` semantic search over `TaskEmbedding` (`search_task_history`), indexed via Gemini Embeddings (`gemini-embedding-001`) with automatic post-commit sync and `manage.py backfill_task_embeddings`.
 - **Sync Django + LangGraph Architecture**: Two synchronous DRF endpoints (`POST /api/ai/coach/` and `POST /api/ai/coach/resume/`, rate-limited at `15/min`) run `graph.invoke(...)` directly inside Django without blocking Gunicorn sync workers or migrating to ASGI.
-- **Conditional Routing & HITL (`interrupt()` / `resume`)**: A LangGraph `StateGraph` (`backend/backend/focusapp/ai/graph.py`) classifies intent cleanly; `ambiguity_gate` pauses with `interrupt()` when preset parameters (`name`, `work_duration`, `break_duration`, `total_sessions`) are missing, and `preset_approval_node` requires explicit user approval before saving.
-- **Deterministic ORM Tools & Guardrails**: Stats (`get_focus_stats`), preset listing (`list_user_presets`), and preset persistence (`create_custom_preset`) use strictly typed Pydantic validation and Django ORM queries—never LLM arithmetic or raw SQL—and explicitly reject `timer_type == "default"` to keep the 25/5/4 Default Timer immutable.
+- **Conditional Routing & HITL (`interrupt()` / `resume`)**: A LangGraph `StateGraph` (`backend/backend/focusapp/ai/graph.py`) routes requests cleanly; `ambiguity_gate` pauses with `interrupt()` when preset parameters (`name`, `work_duration`, `break_duration`, `total_sessions`) are missing, and `preset_approval_node` requires explicit user approval before saving.
+- **Deterministic ORM Tools & Guardrails**: Stats (`get_focus_stats`), saved-task lookups, preset listing (`list_user_presets`), and preset persistence (`create_custom_preset`) use strictly typed Pydantic validation and Django ORM queries—never LLM arithmetic or raw SQL—and explicitly reject `timer_type == "default"` to keep the 25/5/4 Default Timer immutable.
 - **PostgreSQL Checkpointing & Isolation**: Uses `langgraph-checkpoint-postgres` (`PostgresSaver`) initialized via `manage.py setup_ai_checkpoints` (and pruned via `manage.py prune_ai_checkpoints`), enforcing server-minted `user:{user_id}:{uuid}` threads and `verify_thread_ownership` on every call.
-- **Custom AI Provider / Model**: Set `GROQ_API_KEY` and `GROQ_MODEL` (defaults to `openai/gpt-oss-120b`) via environment variables, or swap the `ChatGroq` client returned by `get_focus_coach_llm()` in `backend/backend/focusapp/ai/graph.py` with any LangChain chat model supporting `.with_structured_output()`.
+- **Custom AI Provider / Model & Embeddings**: Set `GROQ_API_KEY`, `GROQ_MODEL` (defaults to `openai/gpt-oss-120b`), `GEMINI_API_KEY`, and `GEMINI_EMBEDDING_MODEL=gemini-embedding-001` via environment variables, or swap the `ChatGroq` client returned by `get_focus_coach_llm()` in `backend/backend/focusapp/ai/graph.py` with any LangChain chat model supporting `.with_structured_output()`.
 
 ## 6. Iteration & Usability Loop
 Early prototype usage surfaced edge cases—tabs drifting while backgrounded, accidental route exits mid-focus, malformed query/playlist inputs causing `500`s, and cross-timer state collisions—which drove wall-clock recovery, `useBlocker` prompts, strict DRF serializer validation across all analytics/music/queue views, and isolated `timer_type` state keys.
@@ -43,7 +45,7 @@ Early prototype usage surfaced edge cases—tabs drifting while backgrounded, ac
 ## 7. Local Setup (Quick Start)
 
 **Docker Compose (Recommended)**
-1. Copy `backend/backend/.env.example` to `backend/backend/.env` and set local, Brevo (`BREVO_API_KEY` optional in dev), and Groq (`GROQ_API_KEY`) values.
+1. Copy `backend/backend/.env.example` to `backend/backend/.env` and set local, Brevo (`BREVO_API_KEY` optional in dev), Groq (`GROQ_API_KEY`), and Gemini (`GEMINI_API_KEY`, `GEMINI_EMBEDDING_MODEL=gemini-embedding-001`) values.
 2. Start PostgreSQL, Redis, Django backend, and Nginx frontend (`setup_ai_checkpoints` initializes the AI checkpoint tables when needed):
    ```bash
    docker compose up --build
