@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from focusapp.ai.checkpointer import get_checkpointer, verify_thread_ownership
 from focusapp.ai.prompts import (
+    COURTESY_RESPONSE_PROMPT,
     GENERAL_REPLY_PROMPT,
     GROUNDED_RESPONSE_PROMPT,
     INTENT_CLASSIFICATION_PROMPT,
@@ -46,6 +47,7 @@ class IntentClassification(BaseModel):
     """Structured LLM output for routing Focus Coach user turns."""
 
     intent: Literal[
+        "greeting_or_courtesy",
         "stats_query",
         "list_presets",
         "create_preset",
@@ -437,6 +439,21 @@ def get_focus_coach_graph(checkpointer: Any = None, llm: Any = None):
             "messages": [AIMessage(content=reply)],
         }
 
+    def courtesy_node(state: FocusCoachState) -> dict[str, Any]:
+        _require_user_id(state)
+        message = (state.get("message") or "").strip()
+        response = _resolve_llm().invoke(
+            [
+                SystemMessage(content=COURTESY_RESPONSE_PROMPT),
+                HumanMessage(content=message),
+            ]
+        )
+        reply = _extract_text_content(response)
+        return {
+            "reply": reply,
+            "messages": [AIMessage(content=reply)],
+        }
+
     def general_reply_node(state: FocusCoachState) -> dict[str, Any]:
         _require_user_id(state)
         intent = state.get("intent") or "general_help"
@@ -455,6 +472,8 @@ def get_focus_coach_graph(checkpointer: Any = None, llm: Any = None):
 
     def _route_after_intent(state: FocusCoachState) -> str:
         intent = state.get("intent")
+        if intent == "greeting_or_courtesy":
+            return "courtesy_node"
         if intent == "stats_query":
             return "stats_node"
         if intent == "list_presets":
@@ -472,6 +491,7 @@ def get_focus_coach_graph(checkpointer: Any = None, llm: Any = None):
 
     builder = StateGraph(FocusCoachState)
     builder.add_node("intent_router", intent_router)
+    builder.add_node("courtesy_node", courtesy_node)
     builder.add_node("stats_node", stats_node)
     builder.add_node("list_presets_node", list_presets_node)
     builder.add_node("ambiguity_gate", ambiguity_gate)
@@ -484,12 +504,14 @@ def get_focus_coach_graph(checkpointer: Any = None, llm: Any = None):
         "intent_router",
         _route_after_intent,
         {
+            "courtesy_node": "courtesy_node",
             "stats_node": "stats_node",
             "list_presets_node": "list_presets_node",
             "ambiguity_gate": "ambiguity_gate",
             "general_reply_node": "general_reply_node",
         },
     )
+    builder.add_edge("courtesy_node", END)
     builder.add_edge("stats_node", END)
     builder.add_edge("list_presets_node", END)
     builder.add_edge("general_reply_node", END)
