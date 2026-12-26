@@ -2,6 +2,7 @@
 
 import logging
 import os
+import threading
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -132,3 +133,66 @@ def upsert_contribution_embedding(
             exc.__class__.__name__,
         )
         return None
+
+
+def schedule_contribution_embedding_sync(
+    contribution: "DailyContribution",
+) -> None:
+    """Dispatch non-blocking TaskEmbedding sync after transaction commit.
+
+    Safely skips when GEMINI_API_KEY is unset and catches all exceptions so
+    DailyContribution HTTP requests never block or fail.
+    """
+    if not contribution or not getattr(contribution, "id", None) or not getattr(contribution, "user_id", None):
+        return
+
+    if not os.getenv("GEMINI_API_KEY", "").strip():
+        logger.debug(
+            "Skipping embedding sync for contribution_id=%s: GEMINI_API_KEY not set.",
+            contribution.id,
+        )
+        return
+
+    from django.db import close_old_connections, connection, connections, transaction
+
+    contribution_id = contribution.id
+
+    def _run_sync(close_thread_connections: bool) -> None:
+        if close_thread_connections:
+            close_old_connections()
+        try:
+            from focusapp.models import DailyContribution
+
+            fresh = DailyContribution.objects.filter(id=contribution_id).first()
+            if fresh is not None:
+                upsert_contribution_embedding(fresh)
+        except Exception as exc:
+            logger.warning(
+                "Background embedding sync failed for contribution_id=%s (%s)",
+                contribution_id,
+                exc.__class__.__name__,
+            )
+        finally:
+            if close_thread_connections:
+                connections.close_all()
+
+    def _dispatch() -> None:
+        if connection.vendor == "sqlite":
+            _run_sync(close_thread_connections=False)
+            return
+        thread = threading.Thread(
+            target=_run_sync,
+            args=(True,),
+            name=f"embed-contrib-{contribution_id}",
+            daemon=True,
+        )
+        thread.start()
+
+    try:
+        transaction.on_commit(_dispatch)
+    except Exception as exc:
+        logger.warning(
+            "Failed to schedule embedding sync for contribution_id=%s (%s)",
+            contribution_id,
+            exc.__class__.__name__,
+        )

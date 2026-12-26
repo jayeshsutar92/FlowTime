@@ -26,6 +26,7 @@ from rest_framework.views import APIView
 from langgraph.types import Command
 
 from .ai.checkpointer import mint_thread_id, verify_thread_ownership
+from .ai.embeddings import schedule_contribution_embedding_sync
 from .ai.graph import get_focus_coach_graph
 from .models import MusicTrack, OTPVerification, Preset, Session, Playlist, PlaylistTrack, FavoriteTrack, DailyContribution
 from .serializers import (
@@ -1944,8 +1945,9 @@ def contributions_collection(request):
     elif request.method == "POST":
         serializer = DailyContributionSerializer(data=request.data)
         if serializer.is_valid():
-            serializer.save(user=user)
+            contribution = serializer.save(user=user)
             invalidate_user_contrib_cache(user)
+            schedule_contribution_embedding_sync(contribution)
             return success_response("Contribution created", serializer.data, status.HTTP_201_CREATED)
         return error_response(serializer.errors, status.HTTP_400_BAD_REQUEST)
 
@@ -1974,8 +1976,9 @@ def contribution_detail(request, pk):
         partial = request.method == "PATCH"
         serializer = DailyContributionSerializer(contribution, data=request.data, partial=partial)
         if serializer.is_valid():
-            serializer.save()
+            updated_contribution = serializer.save()
             invalidate_user_contrib_cache(user)
+            schedule_contribution_embedding_sync(updated_contribution)
             return success_response("Contribution updated", serializer.data)
         return error_response(serializer.errors, status.HTTP_400_BAD_REQUEST)
 
@@ -2008,6 +2011,7 @@ def mark_contribution_complete(request, pk):
 
     contribution.mark_completed()
     invalidate_user_contrib_cache(user)
+    schedule_contribution_embedding_sync(contribution)
     serializer = DailyContributionSerializer(contribution)
     return success_response("Contribution marked complete", serializer.data)
 
@@ -2035,6 +2039,7 @@ def mark_contribution_uncomplete(request, pk):
 
     contribution.mark_uncompleted()
     invalidate_user_contrib_cache(user)
+    schedule_contribution_embedding_sync(contribution)
     serializer = DailyContributionSerializer(contribution)
     return success_response("Contribution marked uncomplete", serializer.data)
 
