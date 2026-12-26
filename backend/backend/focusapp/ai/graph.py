@@ -16,19 +16,25 @@ from focusapp.ai.prompts import (
     GROUNDED_RESPONSE_PROMPT,
     INTENT_CLASSIFICATION_PROMPT,
     PRESET_CLARIFICATION_EXTRACTION_PROMPT,
+    RAG_TASK_HISTORY_PROMPT,
     format_clarification_question,
 )
 from focusapp.ai.state import FocusCoachState
 from focusapp.ai.tools import (
+    DEFAULT_COMPLETED_DAYS,
     DEFAULT_STATS_DAYS,
+    DEFAULT_UPCOMING_DAYS,
     MAX_BREAK_DURATION_MINUTES,
     MAX_PRESET_NAME_LENGTH,
     MAX_STATS_DAYS,
     MAX_TOTAL_SESSIONS,
     MAX_WORK_DURATION_MINUTES,
     create_custom_preset,
+    get_completed_tasks,
     get_focus_stats,
+    get_upcoming_tasks,
     list_user_presets,
+    search_task_history,
 )
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
@@ -48,6 +54,7 @@ class IntentClassification(BaseModel):
 
     intent: Literal[
         "greeting_or_courtesy",
+        "task_or_history_query",
         "stats_query",
         "list_presets",
         "create_preset",
@@ -55,6 +62,7 @@ class IntentClassification(BaseModel):
         "out_of_scope",
     ]
     days: int | None = None
+    search_query: str | None = None
     name: str | None = None
     work_duration: int | None = None
     break_duration: int | None = None
@@ -220,6 +228,8 @@ def get_focus_coach_graph(checkpointer: Any = None, llm: Any = None):
         extracted: dict[str, Any] = {}
         if classification.days is not None:
             extracted["days"] = classification.days
+        if classification.search_query is not None and classification.search_query.strip():
+            extracted["search_query"] = classification.search_query.strip()
         for key in _PRESET_PARAM_KEYS:
             value = getattr(classification, key)
             if value is not None:
@@ -454,6 +464,57 @@ def get_focus_coach_graph(checkpointer: Any = None, llm: Any = None):
             "messages": [AIMessage(content=reply)],
         }
 
+    def rag_query_node(state: FocusCoachState) -> dict[str, Any]:
+        user_id = _require_user_id(state)
+        params = state.get("extracted_params") or {}
+        message = (state.get("message") or "").strip()
+
+        raw_days = params.get("days")
+        if _is_valid_strict_int(raw_days, 1, MAX_STATS_DAYS):
+            upcoming_days = raw_days
+            completed_days = raw_days
+        elif (
+            isinstance(raw_days, int)
+            and not isinstance(raw_days, bool)
+            and raw_days > MAX_STATS_DAYS
+        ):
+            upcoming_days = MAX_STATS_DAYS
+            completed_days = MAX_STATS_DAYS
+        else:
+            upcoming_days = DEFAULT_UPCOMING_DAYS
+            completed_days = DEFAULT_COMPLETED_DAYS
+
+        search_query = str(params.get("search_query") or message).strip()
+        upcoming_tasks = get_upcoming_tasks(user_id=user_id, days=upcoming_days)
+        completed_tasks = get_completed_tasks(user_id=user_id, days=completed_days)
+        semantic_matches = (
+            search_task_history(user_id=user_id, query=search_query)
+            if search_query
+            else []
+        )
+
+        context_payload = {
+            "upcoming_tasks": upcoming_tasks,
+            "completed_tasks": completed_tasks,
+            "semantic_matches": semantic_matches,
+        }
+        response = _resolve_llm().invoke(
+            [
+                SystemMessage(content=RAG_TASK_HISTORY_PROMPT),
+                HumanMessage(
+                    content=(
+                        f"User question: {message}\n"
+                        f"Verified task context JSON:\n{json.dumps(context_payload)}"
+                    )
+                ),
+            ]
+        )
+        reply = _extract_text_content(response)
+        return {
+            "reply": reply,
+            "messages": [AIMessage(content=reply)],
+        }
+
     def general_reply_node(state: FocusCoachState) -> dict[str, Any]:
         _require_user_id(state)
         intent = state.get("intent") or "general_help"
@@ -474,6 +535,8 @@ def get_focus_coach_graph(checkpointer: Any = None, llm: Any = None):
         intent = state.get("intent")
         if intent == "greeting_or_courtesy":
             return "courtesy_node"
+        if intent == "task_or_history_query":
+            return "rag_query_node"
         if intent == "stats_query":
             return "stats_node"
         if intent == "list_presets":
@@ -492,6 +555,7 @@ def get_focus_coach_graph(checkpointer: Any = None, llm: Any = None):
     builder = StateGraph(FocusCoachState)
     builder.add_node("intent_router", intent_router)
     builder.add_node("courtesy_node", courtesy_node)
+    builder.add_node("rag_query_node", rag_query_node)
     builder.add_node("stats_node", stats_node)
     builder.add_node("list_presets_node", list_presets_node)
     builder.add_node("ambiguity_gate", ambiguity_gate)
@@ -505,6 +569,7 @@ def get_focus_coach_graph(checkpointer: Any = None, llm: Any = None):
         _route_after_intent,
         {
             "courtesy_node": "courtesy_node",
+            "rag_query_node": "rag_query_node",
             "stats_node": "stats_node",
             "list_presets_node": "list_presets_node",
             "ambiguity_gate": "ambiguity_gate",
@@ -512,6 +577,7 @@ def get_focus_coach_graph(checkpointer: Any = None, llm: Any = None):
         },
     )
     builder.add_edge("courtesy_node", END)
+    builder.add_edge("rag_query_node", END)
     builder.add_edge("stats_node", END)
     builder.add_edge("list_presets_node", END)
     builder.add_edge("general_reply_node", END)

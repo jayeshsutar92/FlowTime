@@ -6,13 +6,23 @@ argument, and never execute raw SQL.
 """
 
 from datetime import timedelta
+import logging
+import os
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
+logger = logging.getLogger(__name__)
+
 MIN_STATS_DAYS = 1
 MAX_STATS_DAYS = 90
 DEFAULT_STATS_DAYS = 7
+
+DEFAULT_UPCOMING_DAYS = 14
+DEFAULT_COMPLETED_DAYS = 7
+DEFAULT_SEARCH_LIMIT = 5
+MAX_SEARCH_LIMIT = 20
+MAX_SEARCH_QUERY_LENGTH = 500
 
 MAX_PRESET_NAME_LENGTH = 100
 MAX_WORK_DURATION_MINUTES = 240
@@ -33,6 +43,27 @@ class FocusStatsInput(UserScopedInput):
     """Schema validating inputs for ``get_focus_stats``."""
 
     days: StrictInt = Field(default=DEFAULT_STATS_DAYS, ge=MIN_STATS_DAYS)
+
+
+class TaskWindowInput(UserScopedInput):
+    """Schema validating lookahead/lookback days for task queries."""
+
+    days: StrictInt = Field(default=DEFAULT_UPCOMING_DAYS, ge=MIN_STATS_DAYS)
+
+
+class TaskSearchInput(UserScopedInput):
+    """Schema validating inputs for ``search_task_history``."""
+
+    query: StrictStr = Field(min_length=1, max_length=MAX_SEARCH_QUERY_LENGTH)
+    limit: StrictInt = Field(default=DEFAULT_SEARCH_LIMIT, ge=1)
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Search query must not be empty.")
+        return stripped
 
 
 class CreateCustomPresetInput(UserScopedInput):
@@ -216,3 +247,118 @@ def create_custom_preset(
         build_preset_payload,
         total_sessions=validated.total_sessions,
     )
+
+
+def _serialize_contribution_task(contribution: Any) -> dict[str, Any]:
+    return {
+        "id": contribution.id,
+        "date": contribution.scheduled_date.isoformat(),
+        "title": contribution.title,
+        "notes": contribution.notes,
+    }
+
+
+def get_upcoming_tasks(
+    user_id: int,
+    days: int = DEFAULT_UPCOMING_DAYS,
+) -> list[dict[str, Any]]:
+    """Return uncompleted future-dated DailyContribution tasks scoped to ``user_id``."""
+    validated = TaskWindowInput(user_id=user_id, days=days)
+    window_days = min(validated.days, MAX_STATS_DAYS)
+
+    from django.utils import timezone
+
+    from focusapp.models import DailyContribution
+
+    today = timezone.localdate()
+    end_date = today + timedelta(days=window_days)
+    rows = DailyContribution.objects.filter(
+        user_id=validated.user_id,
+        scheduled_date__gt=today,
+        scheduled_date__lte=end_date,
+        completed=False,
+    ).order_by("scheduled_date", "id")
+
+    return [_serialize_contribution_task(item) for item in rows]
+
+
+def get_completed_tasks(
+    user_id: int,
+    days: int = DEFAULT_COMPLETED_DAYS,
+) -> list[dict[str, Any]]:
+    """Return completed DailyContribution tasks over the recent window for ``user_id``."""
+    validated = TaskWindowInput(user_id=user_id, days=days)
+    window_days = min(validated.days, MAX_STATS_DAYS)
+
+    from django.utils import timezone
+
+    from focusapp.models import DailyContribution
+
+    today = timezone.localdate()
+    start_date = today - timedelta(days=window_days)
+    rows = DailyContribution.objects.filter(
+        user_id=validated.user_id,
+        scheduled_date__gte=start_date,
+        scheduled_date__lte=today,
+        completed=True,
+    ).order_by("-scheduled_date", "-id")
+
+    return [_serialize_contribution_task(item) for item in rows]
+
+
+def search_task_history(
+    user_id: int,
+    query: str,
+    limit: int = DEFAULT_SEARCH_LIMIT,
+) -> list[dict[str, Any]]:
+    """Run user-isolated pgvector cosine similarity search over TaskEmbedding rows.
+
+    Returns ``[]`` gracefully when GEMINI_API_KEY is unset or an embedding/query error occurs.
+    """
+    validated = TaskSearchInput(user_id=user_id, query=query, limit=limit)
+    top_k = min(validated.limit, MAX_SEARCH_LIMIT)
+
+    if not os.getenv("GEMINI_API_KEY", "").strip():
+        logger.info(
+            "Skipping task history search for user_id=%s: GEMINI_API_KEY not set.",
+            validated.user_id,
+        )
+        return []
+
+    from pgvector.django import CosineDistance
+
+    from focusapp.ai.embeddings import embed_text
+    from focusapp.models import TaskEmbedding
+
+    try:
+        query_vector = embed_text(validated.query)
+        rows = (
+            TaskEmbedding.objects.filter(
+                user_id=validated.user_id,
+                contribution__user_id=validated.user_id,
+            )
+            .select_related("contribution")
+            .annotate(distance=CosineDistance("embedding", query_vector))
+            .order_by("distance")[:top_k]
+        )
+
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            distance_val = float(row.distance) if row.distance is not None else 1.0
+            similarity = round(max(-1.0, min(1.0, 1.0 - distance_val)), 4)
+            results.append(
+                {
+                    "date": row.contribution.scheduled_date.isoformat(),
+                    "content_text": row.content_text,
+                    "is_completed": bool(row.contribution.completed),
+                    "similarity": similarity,
+                }
+            )
+        return results
+    except Exception as exc:
+        logger.warning(
+            "Task history semantic search failed for user_id=%s (%s)",
+            validated.user_id,
+            exc.__class__.__name__,
+        )
+        return []
